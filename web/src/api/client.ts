@@ -124,7 +124,7 @@ export function useProjects() {
       applyTitle(null, cards.map((p) => p.generating_job)); // straight from the fetch: a hidden tab's timers are throttled
       return cards;
     },
-    refetchInterval: (query) => (query.state.data?.some((p) => p.generating > 0) ? 2_000 : 10_000),
+    refetchInterval: (query) => (query.state.data?.some((p) => p.generating > 0 || p.planned > 0) ? 2_000 : 10_000),
     refetchIntervalInBackground: true, // the home tab keeps its title honest while you are elsewhere
   });
 }

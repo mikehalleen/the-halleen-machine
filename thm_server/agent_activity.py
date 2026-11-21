@@ -149,9 +149,19 @@ def note_server(st: ServerState) -> None:
     st.agent_seen = ServerSeen(seen=utc_now(), at=time.monotonic())
 
 
+def note_listener(st: ServerState) -> None:
+    """A poll from ``stream`` or ``watch``: something is waiting on the user's notes right now."""
+    st.listener_at = time.monotonic()
+
+
+def listening_s(st: ServerState) -> float | None:
+    """Seconds since anything last listened for notes; None when nothing has since this server started."""
+    return None if st.listener_at is None else round(time.monotonic() - st.listener_at, 1)
+
+
 def server_out(st: ServerState) -> dict:
     seen = st.agent_seen
     if not isinstance(seen, ServerSeen):
-        return {"available": False, "seen": None, "idle_s": None}
+        return {"available": False, "seen": None, "idle_s": None, "listening_s": listening_s(st)}
     idle = time.monotonic() - seen.at
-    return {"available": idle <= AVAILABLE_S, "seen": seen.seen, "idle_s": round(idle, 1)}
+    return {"available": idle <= AVAILABLE_S, "seen": seen.seen, "idle_s": round(idle, 1), "listening_s": listening_s(st)}

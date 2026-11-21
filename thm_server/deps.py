@@ -19,6 +19,7 @@ HEADER_CURSOR = "x-thm-inbox-cursor"
 HEADER_PROPOSE = "x-thm-propose"
 HEADER_MODE = "x-thm-mode"  # the session mode the agent last saw: a change since refuses with mode_changed
 HEADER_DOING = "x-thm-agent-doing"  # what the agent is doing right now, in its own words, on any call
+HEADER_LISTENER = "x-thm-listener"  # sent by the polls of ``stream`` / ``watch``: something is listening for the user's notes
 
 
 @dataclass
@@ -35,6 +36,7 @@ class ServerState:
     enhance_local: dict = field(default_factory=dict)  # id -> routes.enhance.LocalRun: local rewrites in flight, for cancel
     agent_activity: dict = field(default_factory=dict)  # slug -> agent_activity.Activity: the agent's last sign of life
     agent_seen: object = None  # agent_activity.ServerSeen: the agent's last call on any path, for "is an agent running"
+    listener_at: float | None = None  # monotonic time of the last poll from a stream / watch: is anything listening for notes
     provenance_probed: set = field(default_factory=set)  # (slug, media id, sha) whose file recover.py already read this process
     comfy_transport: object = None  # httpx transport for the workflow import's /history reads; tests set a mock
     uploads: object = None  # uploads_youtube.UploadManager: post uploads in flight, set by create_app

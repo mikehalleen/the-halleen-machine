@@ -25,9 +25,11 @@ thm_runner/*.pid
 thm-tools/*/.venv/
 thm-tools/*/models/
 
-# maintainer-only: the dev -> staging sync, and local agent settings
+# maintainer-only: the dev -> staging sync, and local agent settings. The shared
+# .claude/settings.json ships: it registers the agent's Stop hook (thm-agent/hooks/stop_guard.py).
 _release/
-.claude/
+.claude/*
+!.claude/settings.json
 
 # Comfy API key for partner nodes (secret, never commit)
 .comfy_api_key

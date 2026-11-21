@@ -28,12 +28,14 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from thm_client import PARAM_KEYS, ThmClient, ThmError, check_tokens, unknown_params  # noqa: E402
+from thm_client import PARAM_KEYS, ThmClient, ThmError, check_tokens, mode_label, unknown_params  # noqa: E402
 
 STATE_DIR = HERE / ".state"
 DEFAULT_SERVER = "http://127.0.0.1:8010"
 # the agent tool kit: one folder per tool with its own venv; see cmd_tools / cmd_tool
 TOOLS_DIR = HERE.parent / "thm-tools"
+# the skill's per-model recipes: `guide` points at the one for the workflow's model
+RECIPES_DIR = HERE / "skill" / "thm-agent" / "recipes"
 MEDIA_ID_RE = re.compile(r"^m_[0-9a-f]{4,}$")
 
 # Every command the server accepts and its payload, kept here so ``commands`` can answer offline
@@ -47,18 +49,19 @@ SETTABLE_FIELDS = ("name", "slug", "workflow", "length_s", "prompt", "negative",
 DOING = {
     "inbox": "reading your messages", "watch": "waiting for you", "project": "reading the project", "bin": "reading a bin",
     "history": "reading the take history", "recipe": "reading a recipe", "recall": "restoring a take's recipe", "check": "checking the prompt's handles",
-    "guide": "reading the workflow's prompt guide", "generate": "queuing a render", "jobs": "checking renders",
-    "thumb": "looking at a take", "frames": "looking at a clip", "post": "writing to you", "blocker": "writing to you",
+    "guide": "reading the workflow's prompt guide", "generate": "queuing a render", "refmod": "building a refmod", "jobs": "checking renders",
+    "thumb": "looking at a take", "frames": "looking at a clip", "post": "writing to you", "blocker": "writing to you", "report": "writing to you",
     "propose-shots": "proposing shots",
     "enhance-requests": "picking up an enhance request", "enhance-reply": "answering an enhance request",
     "upload": "uploading a file", "gif": "making a GIF", "end": "wrapping up", "connect": "connecting",
     "file": "looking at what you sent", "keep": "putting your file in a bin", "seen": "clearing new markers",
     "notes": "working through your notes", "answer": "working through your notes", "resume": "catching up on the project", "rules": "reading the project rules",
     "sequence": "working on the sequence", "tools": "checking the tool kit", "tool": "measuring media with a tool", "create": "making the project",
+    "lesson": "noting what a take taught",
     "publish": "drafting the post", "withdraw": "withdrawing a card", "cancel": "cancelling a render", "restart-comfy": "restarting ComfyUI",
 }
 DOING_CMD = {
-    "generate": "queuing a render", "propose_shots": "proposing shots", "mark_take": "marking a take", "set_bin_field": "editing a bin", "create_bin": "making a bin",
+    "generate": "queuing a render", "build_refmod": "building a refmod", "propose_shots": "proposing shots", "mark_take": "marking a take", "set_bin_field": "editing a bin", "create_bin": "making a bin",
     "bind_reference": "binding a reference", "rebind_reference": "binding a reference", "unbind_reference": "unbinding a reference",
     "start_from_media": "starting from a take",
     "post_message": "writing to you", "set_project_settings": "configuring the project", "delete_bin": "deleting a bin",
@@ -72,7 +75,7 @@ DOING_CMD = {
 COMMAND_TABLE: dict[str, tuple[tuple[str, str], ...]] = {
     "create_bin": (("bin_name", "the title: a few words, never a number or prefix; default bin-n"), ("workflow", "default: the project's image workflow"), ("length_s", "video only"), ("tags", "list"), ("shot", "true for a shot of the narrative (numbered, @shot-N); false for an asset: a character, a plate, a reference clip")),
     "duplicate_bin": (("bin", ""), ("with_media", "copy the gallery too; default false"), ("shot", "the copy is a shot of its own, with its own number")),
-    "set_bin_field": (("bin", ""), ("field", "one of " + " ".join(SETTABLE_FIELDS) + "; name is the title and rewrites nothing; slug is the handle and is the user's only"), ("value", "")),
+    "set_bin_field": (("bin", ""), ("field", "one of " + " ".join(SETTABLE_FIELDS) + "; name is the title and, on an asset bin, moves the handle with it (@mara.png to @mara-vane.png in every prompt); a shot keeps @shot-N; slug sets the handle alone and is the user's only"), ("value", "")),
     "bind_reference": (("bin", ""), ("media", ""), ("position", "0-based index among the bin's references (0 = first; a start frame is the first image reference, the end frame the second); omit to append; past the end appends")),
     "unbind_reference": (("bin", ""), ("reference", "")),
     "rebind_reference": (("bin", ""), ("reference", ""), ("media", "same handle, different picture")),
@@ -80,6 +83,7 @@ COMMAND_TABLE: dict[str, tuple[tuple[str, str], ...]] = {
     "start_from_media": (("media", ""), ("bin", "an existing bin to bind into; omit to make one"), ("bin_name", "new bin only; the title; default bin-n"), ("workflow", "new bin, or a bin with none; default: the project's image workflow"), ("shot", "the new bin is a shot of the narrative (numbered)")),
     "recall_generation": (("bin", ""), ("from_media", ""), ("workflow", ""), ("prompt", ""), ("negative", ""), ("references", "[{media, handle}]"), ("loras", "")),
     "generate": (("bin", ""), ("params", "see params.md; a draft is {\"quarter\": true} on a video plus {\"draft\": true} where the workflow has a draft setting (`bin` shows `draft=supported`)"), ("hold", "queue it held: the user releases or discards it from the panel")),
+    "build_refmod": (("bin", "the bin whose images make the RefMod (every image in it, at most 8)"), ("workflow", "a builder in workflows_refmod/; default: the first one")),
     "propose_shots": (
         ("title", "the batch, in a few words"),
         ("items", "[{name | bin, shot (default true; false for an asset bin), description, prompt?, negative?, workflow?, references [media ids], needs [{bin | bin_name, what}] for a reference not generated yet, length_s?, quarter, draft, params, tags}]; name is the title, never numbered: the server numbers shots; the propose-shots verb reads them from a file"),
@@ -91,11 +95,13 @@ COMMAND_TABLE: dict[str, tuple[tuple[str, str], ...]] = {
     "delete_media": (("media", "everywhere, cascading"),),
     "delete_bin": (("bin", "its media go too, unless another bin holds or references them"),),
     "set_project_settings": (("project_name", ""), ("brief", "the revised brief a plan session proposes"), ("width", ""), ("height", ""), ("image_workflow", ""), ("video_workflow", ""), ("video_length_s", ""), ("image_prompt", ""), ("video_prompt", ""), ("image_negative", ""), ("video_negative", ""), ("private", "true | false; no cover on the project list, and the agent cannot see the project"), ("youtube_channel", "the user's pick in the project settings, never yours (wrong_actor)")),
-    "answer_notes": (("notes", "message ids of the user's notes"), ("did", "what you did about them, in a few words; shown on the note")),
+    "answer_notes": (("notes", "message ids of the user's notes"), ("did", "what you did about them, in a few words; shown on the note"), ("verdict", "pass | fail: required for a reply the user typed on a take's card; judge their words (a problem or fix to make = fail; keep-it plus something else = pass)")),
     "withdraw_change": (("change", "one of your own cards still proposed or pending"), ("why", "a few words the user reads on the closed card")),
     "add_project_rule": (("kind", "qc | continuity | other"), ("text", "the user's answer, as a rule every later take is checked against")),
     "remove_project_rule": (("rule", "the rule id, from `rules`"),),
-    "post_message": (("text", ""), ("attachments", "media ids"), ("files", "user only: ids of files uploaded for the note, not project media"), ("kind", "agent | blocker"), ("context", "user only: the bin/media the note is about")),
+    "post_message": (("text", ""), ("attachments", "media ids"), ("files", "user only: ids of files uploaded for the note, not project media"), ("kind", "agent | blocker | report"), ("context", "user only: the bin/media the note is about"), ("why", "a report only: why you stopped (use the report verb)"), ("answers", "ids of the user's open notes this post answers; it closes them (a post over an open note is refused)")),
+    "ack_report": (("message", "user only: the report the user has seen"),),
+    "set_render_plan": (("items", "[{bin, params}] the renders you intend to send next, in order; [] clears (use the plan verb)"),),
     "start_session": (("notes", ""), ("refs_bin", ""), ("mode", "auto | manual | image_review | video_review | plan; user only"), ("drafts", "true | false: drafts first; user only")),
     "set_session_mode": (("mode", "auto | manual | image_review | video_review | plan"), ("drafts", "true | false: the drafts-first switch, independent of the mode")),
     "connect_session": (("harness", ""), ("takeover", False), ("rejoin", False)),
@@ -147,6 +153,19 @@ def save_state(slug: str, **fields) -> None:
     state_path(slug).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def notes_seen(slug: str) -> set[str]:
+    """The open note ids this agent has already been handed on ``slug`` (``inbox``, ``notes``, a
+    watch that returned them). An open note in this set wakes no further watch; a new one does."""
+    return set(load_state(slug).get("notes_seen") or [])
+
+
+def mark_notes_seen(slug: str, ids: list[str], *, replace: bool = False) -> None:
+    """Record note ids as seen; ``replace`` makes ``ids`` the whole set (a full open-notes
+    listing), else they join what is already there (a round of inbox notes)."""
+    now = set(ids) if replace else notes_seen(slug) | set(ids)
+    save_state(slug, notes_seen=sorted(now))
+
+
 # -- output ---------------------------------------------------------------------
 
 
@@ -159,6 +178,15 @@ def emit(args, data, human: str | None = None) -> None:
         print(json.dumps(data, indent=2, ensure_ascii=True))
 
 
+def card_reply_hint(note_id: str) -> str:
+    """The user typed a reply on a card: on a take's card it is a verdict in their words, and the
+    server will not close it without one (``answer --verdict``)."""
+    return (
+        f" [CARD REPLY: if this card is a take, their words are the verdict -- a problem or a fix to make fails it, "
+        f"`answer {note_id} --verdict fail --did ...`; keep-it plus something else to do passes it, `--verdict pass`; then do what it asks]"
+    )
+
+
 def describe_messages(messages: list[dict], slug: str | None = None) -> str:
     """One line per message. With ``slug`` every line names the project it came from: one agent
     drives many projects, and a note read under the wrong slug is acted on in the wrong one."""
@@ -167,6 +195,9 @@ def describe_messages(messages: list[dict], slug: str | None = None) -> str:
     for m in messages:
         kind = m.get("kind", "?")
         text = (m.get("text") or "").replace("\n", " ")
+        if m.get("id") and kind in ("user", "decision", "blocker"):
+            # the id is what `answer` takes and what a poller keys on: never make anyone guess it
+            text = f"{m['id']} {text}"
         tail = ""
         if m.get("open"):
             # read earlier and never dealt with: the id is what `answer` takes
@@ -197,6 +228,8 @@ def describe_messages(messages: list[dict], slug: str | None = None) -> str:
                     md += f" ({ctx['media_label']})"
                 parts.append(md)
             tail += f" [about: {' - '.join(parts)}]"
+            if ctx.get("hint"):
+                tail += f" [WATCH: {ctx['hint']}]"
         if m.get("change"):
             tail += f" [change {m['change']}"
             if m.get("status"):
@@ -204,11 +237,13 @@ def describe_messages(messages: list[dict], slug: str | None = None) -> str:
             if m.get("note"):
                 tail += f": {m['note']}"
             tail += "]"
+            if kind == "decision" and m.get("status") == "replied" and (m.get("note") or m.get("files")):
+                tail += card_reply_hint(m["id"])
         lines.append(f"{where}{m.get('ts', '')} {kind:8} {text}{tail}")
     if any(m.get("open") for m in messages):
         lines.append(
             f"{where}these notes were read and never dealt with. Each is a task: do it (or decide you cannot, and why), then close it with "
-            '`answer <id> [<id> ...] --did "what you did, in a few words"`. `notes` lists what is still open; watch does not block while any are.'
+            '`answer <id> [<id> ...] --did "what you did, in a few words"`. `notes` lists what is still open; watch hands them back once, then blocks until something new happens.'
         )
     return "\n".join(lines) if lines else f"{where}(no messages)"
 
@@ -271,7 +306,7 @@ def describe_project(detail: dict) -> str:
     else:
         lines.append("settings: not configured (set canvas and default workflows with set_project_settings)")
     if sess:
-        lines.append(f"session {sess.get('id')} {sess.get('status')} mode={sess.get('mode') or '-'} harness={sess.get('harness') or '-'}")
+        lines.append(f"session {sess.get('id')} {sess.get('status')} mode={mode_label(sess.get('mode') + ('+drafts' if sess.get('drafts') else '') if sess.get('mode') else None)} harness={sess.get('harness') or '-'}")
     if detail.get("blocker"):
         lines.append(f"open blocker: {detail['blocker'].get('text', '')}")
     if detail.get("tags"):
@@ -308,7 +343,7 @@ def describe_result(result: dict) -> str:
         lines.append(f"message {m.get('kind')}: {m.get('text')}")
     lines.append(f"project version {result.get('project_version')}")
     if result.get("mode"):
-        lines.append(f"mode {result['mode']}" + (" (drafts first: a full-quality render asks on a card)" if result["mode"].endswith("+drafts") else ""))
+        lines.append(f"mode {mode_label(result['mode'])}" + (" (drafts first: a full-quality render asks on a card)" if result["mode"].endswith("+drafts") else ""))
     return "\n".join(lines)
 
 
@@ -369,11 +404,31 @@ def cmd_workflows(client, args):
         result = client.import_workflow(
             args.name, run=args.run, png=png, kind=args.kind, tags=tags, untag=args.untag, system_prompt=system_prompt,
             keep_builtin_enhancer=args.keep_builtin_enhancer, lora_marker=not args.no_lora_marker, dry_run=args.dry_run, replace=args.replace,
+            model=args.model,
         )
         emit(args, result, describe_import(result))
         return
+    if args.action == "model":
+        if not args.name:
+            raise UsageError("workflows model needs the workflow NAME, then --model ID (or --model none to read the graph again)")
+        if not args.model:
+            raise UsageError("workflows model needs --model ID: the model this workflow drives (see `lesson axes` for the known ids)")
+        info = client.set_workflow_model(args.name, None if args.model.lower() == "none" else args.model)
+        emit(args, info, f"{info['name']} drives {info.get('model') or '(no known model)'}\n{recipe_line(info.get('model'))}")
+        return
     wfs = client.workflows()
-    emit(args, wfs, "\n".join(f"{w['kind']:5} {w['name']}  slots={w.get('image_slots', 0)}i/{w.get('video_slots', 0)}v negative={w.get('has_negative')}" for w in wfs) or "(no workflows)")
+    emit(args, wfs, "\n".join(f"{w['kind']:6} {w['name']:40} model={w.get('model') or '-':14} slots={w.get('image_slots', 0)}i/{w.get('video_slots', 0)}v negative={w.get('has_negative')}" for w in wfs) or "(no workflows)")
+
+
+def recipe_line(model: str | None) -> str:
+    """Where the craft for a model lives. The file is keyed by the model, never the workflow's
+    name, so a renamed workflow lands on the same recipe."""
+    if not model:
+        return "recipe: none (no known model in this graph): work from the prompt guide; `workflows model NAME --model ID` if you know what it drives"
+    path = RECIPES_DIR / f"{model}.md"
+    if path.is_file():
+        return f"recipe: read {path} before the first prompt"
+    return f"recipe: none yet for {model}: work from the prompt guide, and file what you learn (`lesson add --model {model} ...`)"
 
 
 def describe_run(r: dict) -> str:
@@ -401,6 +456,7 @@ def describe_import(r: dict) -> str:
         "supplied": "your system prompt",
         "existing": "the graph's own THM-EnhancerSystemPrompt",
     }.get(enh.get("mode"), enh.get("mode"))
+    lines.append(f"model: {r.get('model') or '(not recognised: pass --model ID, or `workflows model NAME --model ID` later)'}")
     lines.append(f"enhancer: {mode} -> node {enh.get('node')}")
     lines.append("  " + (enh.get("system_prompt") or "").strip().replace("\n", "\n  ")[:1200])
     lora = r.get("lora") or {}
@@ -440,7 +496,7 @@ def cmd_connect(client, args):
 
 
 def describe_resume(r: dict, slug: str) -> str:
-    lines = [f"RESUME {slug}: mode {r.get('mode')}"]
+    lines = [f"RESUME {slug}: mode {mode_label(r.get('mode'))}"]
     notes = r.get("open_notes") or []
     lines.append(f"open notes: {len(notes)}" + (" -- `notes` lists them, each is a task" if notes else ""))
     for j in r.get("jobs") or []:
@@ -507,9 +563,17 @@ def cmd_bin(client, args):
         lines.append(line)
     for r in detail.get("references", []):
         media = r.get("media") or {}
-        lines.append(f"  ref {r['id']} @{r['handle']} media={media.get('id') or 'missing'} from={r.get('bin_name')} {r.get('sub_label') or ''}".rstrip())
+        kind = f" {media['type']}" if media.get("type") == "refmod" else ""
+        lines.append(f"  ref {r['id']} @{r['handle']}{kind} media={media.get('id') or 'missing'} from={r.get('bin_name')} {r.get('sub_label') or ''}".rstrip())
+    rm = detail.get("refmod")
+    if rm:
+        n = len(rm.get("sources") or [])
+        stale = " STALE: the gallery's images changed since the build; `refmod` rebuilds it" if detail.get("refmod_stale") else ""
+        lines.append(f"refmod: {rm['id']} from {n} image{'s' if n != 1 else ''} tokens={rm.get('tokens') or '?'} bind it with bind_reference media={rm['id']} (@{b.get('slug') or '-'}.refmod){stale}")
+    elif detail.get("refmod_possible"):
+        lines.append("refmod: none yet (`refmod <bin>` builds one from every image here)")
     cap = detail.get("capacity") or {}
-    lines.append(f"capacity: image_slots={cap.get('image_slots')} video_slots={cap.get('video_slots')} start={cap.get('supports_start_frame')} end={cap.get('supports_end_frame')} draft={'supported' if cap.get('supports_draft') else 'no'} quarter={'supported' if cap.get('supports_size') else 'no'}")
+    lines.append(f"capacity: image_slots={cap.get('image_slots')} video_slots={cap.get('video_slots')} refmod_slots={cap.get('refmod_slots', 0)} start={cap.get('supports_start_frame')} end={cap.get('supports_end_frame')} draft={'supported' if cap.get('supports_draft') else 'no'} quarter={'supported' if cap.get('supports_size') else 'no'}")
     for j in detail.get("active_jobs") or []:
         lines.append(f"active job {j['job']} {j['status']} {j.get('progress')}% {j.get('task') or ''}")
     if detail["bin"].get("unseen"):
@@ -522,14 +586,15 @@ def cmd_inbox(client, args):
     before = load_state(slug).get("mode")
     messages, cursor = client.inbox(slug)
     save_state(slug, cursor=cursor)
-    human = f"project {slug}\n" + describe_messages(messages, slug) + f"\ncursor {cursor}" + (f"\nmode {client.mode}" if client.mode else "")
+    human = f"project {slug}\n" + describe_messages(messages, slug) + f"\ncursor {cursor}" + (f"\nmode {mode_label(client.mode)}" if client.mode else "")
     if client.mode and before and client.mode != before:
         # the switch is easy to miss as one system line among many: say it on its own
-        human += f"\nMODE CHANGED: {before} -> {client.mode}. Re-plan for {client.mode} before the next step"
+        human += f"\nMODE CHANGED: {mode_label(before)} -> {mode_label(client.mode)}. Re-plan for {mode_label(client.mode)} before the next step"
         if client.mode.endswith("+drafts") and not before.endswith("+drafts"):
             human += " (drafts first now: every render goes at draft settings; a full-quality one asks on a card)"
     ids_ = note_ids(messages)
     if ids_:
+        mark_notes_seen(slug, ids_)
         # the count is the point: a round of notes read in one go is that many tasks, not one
         human += (
             f"\n{len(ids_)} note(s) here, each a task of its own: {' '.join(ids_)}"
@@ -547,13 +612,14 @@ def cmd_notes(client, args):
             "this server is running code from before notes were tracked (no /notes route), so it cannot list what is open. "
             "Tell the user the server needs a restart; until then re-read the recent user notes in the feed yourself and act on every one."
         )
+    mark_notes_seen(slug, [m["id"] for m in owed if m.get("id")], replace=True)
     emit(args, {"project": slug, "notes": owed}, describe_messages(owed, slug) if owed else f"[{slug}] no open notes: everything the user said is accounted for")
 
 
 def cmd_answer(client, args):
     slug = need_project(args)
     refuse_local_paths(args.did)
-    client.answer_notes(slug, args.notes, args.did)
+    client.answer_notes(slug, args.notes, args.did, verdict=args.verdict)
     left = client.open_notes(slug)
     emit(args, {"project": slug, "answered": args.notes, "open": [m["id"] for m in left]}, f"closed {len(args.notes)} note(s); {len(left)} still open" + (": " + " ".join(m["id"] for m in left) if left else ""))
 
@@ -607,14 +673,76 @@ def _jobs_arg(args) -> tuple[str, ...]:
     return tuple(j.strip() for j in (getattr(args, "jobs", None) or "").split(",") if j.strip())
 
 
+def _open_reminder(client, slug: str, messages: list[dict], session: str | None = None) -> tuple[str, list[str]]:
+    """After a wake: the open notes on ``slug`` as they stand, recorded as seen, and a one-line
+    reminder when the wake was something else while notes are still open (the stall guard
+    stays in view without blocking the wait). Polled as the session held there, if any."""
+    if any(m.get("open") for m in messages):
+        ids = [m["id"] for m in messages if m.get("open") and m.get("id")]
+        mark_notes_seen(slug, ids, replace=True)
+        return "", ids
+    held = client.session
+    client.session = session or held
+    try:
+        owed = client.open_notes(slug)
+    except ThmError:
+        owed = []
+    finally:
+        client.session = held
+    ids = [m["id"] for m in owed if m.get("id")]
+    mark_notes_seen(slug, ids, replace=True)
+    if not ids:
+        return "", ids
+    return f"\n[{slug}] still open, each a task (answer them): {' '.join(ids)}", ids
+
+
 def _watch(client, args):
     if args.project:
         slug = args.project
         st = load_state(slug)
-        messages = client.wait_for_inbox(slug, cursor=st.get("cursor"), jobs=_jobs_arg(args), mode=st.get("mode"), poll_s=args.poll, timeout_s=args.timeout)
-        emit(args, {"project": slug, "messages": messages}, f"project {slug}\n" + describe_messages(messages, slug) + f"\nnext: --project {slug} inbox to read these and move the cursor")
+        messages = client.wait_for_inbox(
+            slug, cursor=st.get("cursor"), jobs=_jobs_arg(args), mode=st.get("mode"), seen_notes=notes_seen(slug), poll_s=args.poll, timeout_s=args.timeout
+        )
+        reminder, open_ids = _open_reminder(client, slug, messages)
+        emit(
+            args,
+            {"project": slug, "messages": messages, "open_notes": open_ids},
+            f"project {slug}\n" + describe_messages(messages, slug) + reminder + f"\nnext: --project {slug} inbox to read these and move the cursor",
+        )
         return
-    # no project: every project is yours; whichever needs you first wakes you
+    # no project: every project is yours; every one with news is reported, the first leads
+    cursors, modes, sessions, seen = {}, {}, {}, {}
+    if STATE_DIR.is_dir():
+        for path in STATE_DIR.glob("*.json"):
+            st = load_state(path.stem)
+            cursors[path.stem] = st.get("cursor")
+            modes[path.stem] = st.get("mode")
+            sessions[path.stem] = st.get("session")
+            seen[path.stem] = set(st.get("notes_seen") or [])
+    woke = client.wait_for_any(cursors, jobs=_jobs_arg(args), modes=modes, sessions=sessions, seen_notes=seen, poll_s=args.poll, timeout_s=args.timeout)
+    blocks = []
+    for hit in woke.get("projects") or [woke]:
+        slug = hit["slug"]
+        human = f"project {slug}: {hit['why']}\n" + describe_messages(hit["messages"], slug)
+        tail = "\nnext: connect" if hit["why"] in ("session waiting", "agent gone") else f"\nnext: --project {slug} inbox"
+        if hit["why"] == "agent gone" and hit.get("session") and hit.get("session") == load_state(slug).get("session"):
+            # its own session: the server lost track of it (a restart, a quiet spell), nobody took it
+            human = (
+                f"project {slug}: YOUR session {hit['session']} reads as unattended -- the server restarted or has not "
+                "heard from you for a while; nobody else has it"
+            )
+            tail = f"\nnext: --project {slug} connect --harness claude-code (you get it straight back)"
+        elif hit["why"] not in ("session waiting", "agent gone"):
+            reminder, open_ids = _open_reminder(client, slug, hit["messages"], sessions.get(slug))
+            hit["open_notes"] = open_ids
+            human += reminder
+        blocks.append(human + tail)
+    emit(args, woke, "\n".join(blocks))
+
+
+def cmd_stream(client, args):
+    """The wake-up feed: see ``ThmClient.event_stream``. Each line is flushed at once and printed
+    ASCII-safe (a redirected Windows stdout is not UTF-8). Never returns until killed."""
     cursors, modes, sessions = {}, {}, {}
     if STATE_DIR.is_dir():
         for path in STATE_DIR.glob("*.json"):
@@ -622,24 +750,15 @@ def _watch(client, args):
             cursors[path.stem] = st.get("cursor")
             modes[path.stem] = st.get("mode")
             sessions[path.stem] = st.get("session")
-    woke = client.wait_for_any(cursors, jobs=_jobs_arg(args), modes=modes, sessions=sessions, poll_s=args.poll, timeout_s=args.timeout)
-    human = f"project {woke['slug']}: {woke['why']}\n" + describe_messages(woke["messages"], woke["slug"])
-    tail = "\nnext: connect" if woke["why"] in ("session waiting", "agent gone") else f"\nnext: --project {woke['slug']} inbox"
-    if woke["why"] == "agent gone" and woke.get("session") and woke.get("session") == load_state(woke["slug"]).get("session"):
-        # its own session: the server lost track of it (a restart, a quiet spell), nobody took it
-        human = (
-            f"project {woke['slug']}: YOUR session {woke['session']} reads as unattended -- the server restarted or has not "
-            "heard from you for a while; nobody else has it"
-        )
-        tail = f"\nnext: --project {woke['slug']} connect --harness claude-code (you get it straight back)"
-    emit(args, woke, human + tail)
+    for line in client.event_stream(cursors, modes=modes, sessions=sessions, poll_s=args.poll, remind_s=args.remind):
+        print(line.encode("ascii", "replace").decode("ascii"), flush=True)
 
 
 def cmd_sessions(client, args):
     rows = client.sessions()
     lines = []
     for r in rows:
-        line = f"{r['slug']:24} {r['status']:8} mode={r.get('mode') or '-':7} harness={r.get('harness') or '-':12} pending={r['pending_changes']}"
+        line = f"{r['slug']:24} {r['status']:8} mode={mode_label(r.get('mode') + ('+drafts' if r.get('drafts') else '') if r.get('mode') else None):11} harness={r.get('harness') or '-':12} pending={r['pending_changes']}"
         if r.get("agent_gone"):
             line += "  AGENT GONE: connect to take it over"
         if r.get("blocker"):
@@ -783,7 +902,108 @@ def cmd_guide(client, args):
         f"{info['name']} ({info['kind']}) slots={info.get('image_slots', 0)}i/{info.get('video_slots', 0)}v negative={info.get('has_negative')} "
         f"lora={info.get('has_lora')} start={info.get('supports_start_frame')} end={info.get('supports_end_frame')} tokens={info.get('addresses_by_token')} draft={'supported' if info.get('supports_draft') else 'no'} quarter={'supported' if info.get('supports_size') else 'no'}"
     )
-    emit(args, info, f"{head}\n-- prompt guide ({info.get('guide_source') or 'none'}) --\n{info.get('guide') or '(none)'}")
+    model = info.get("model")
+    notes = [f"model: {model or '(not recognised)'}" + (f" ({info['model_label']})" if info.get("model_label") and info["model_label"] != model else ""), recipe_line(model)]
+    # the system prompt baked into a graph is the format spec for its model: the Enhance button
+    # rewrites by it, and so do you. The bin's prompt reaches the model as written either way
+    notes.append("format: " + (
+        "OWN GUIDE (the text below is this workflow's own format spec: write the bin prompt in that form; the recipe adds what takes have taught)"
+        if info.get("guide_source") == "workflow"
+        else "DEFAULT GUIDE (this graph carries no format spec for its model: the text below is the app's generic one, so the recipe is the format authority)"
+    ))
+    if model:
+        try:
+            waiting = [x for x in client.lessons(model=model) if x.get("status") in ("candidate", "proven")]
+        except ThmError:
+            waiting = []
+        if waiting:
+            notes.append(f"lessons: {len(waiting)} not yet in the recipe (`lesson list --model {model}`): read them as probed hints")
+        info = {**info, "lessons_waiting": len(waiting)}
+    emit(args, info, f"{head}\n" + "\n".join(notes) + f"\n-- prompt guide ({info.get('guide_source') or 'none'}) --\n{info.get('guide') or '(none)'}")
+
+
+def _lesson_line(x: dict) -> str:
+    where = ",".join(dict.fromkeys(s.get("project") or "-" for s in x.get("sightings") or [])) or "-"
+    return f"{x['id']} {x['status']:9} {x.get('model') or 'any':13} {x['axis']:16} {x.get('rung') or 'any':5} [{where}] {x['rule']}"
+
+
+def _lesson_detail(x: dict) -> str:
+    lines = [_lesson_line(x), f"  saw:    {x['observation']}", f"  rule:   {x['rule']}", f"  target: {x.get('target') or '(none yet)'}"]
+    for s in x.get("sightings") or []:
+        lines.append(f"  seen:   {s.get('ts', '')[:10]} {s.get('project') or '-'} {' '.join(s.get('evidence') or [])} {s.get('note') or ''}".rstrip())
+    if x.get("note"):
+        lines.append(f"  review: {x['note']}")
+    return "\n".join(lines)
+
+
+def _review_due(result: dict) -> None:
+    if result.get("review_due"):
+        warn(
+            "REVIEW DUE: enough proven lessons are waiting that a promotion review is worth the user's time. "
+            "`post` that once, in a line (\"I have lessons that held on more than one project; a review in Claude Code would fold them into my rules\"), then carry on. "
+            "You will not be told again until more are waiting."
+        )
+
+
+def _evidence(value: str | None) -> list[str]:
+    ids = [t for t in re.split(r"[,\s]+", value or "") if t]
+    bad = [t for t in ids if not MEDIA_ID_RE.match(t)]
+    if bad:
+        raise UsageError(f"--evidence wants media ids (m_...), got {' '.join(bad)}")
+    return ids
+
+
+def cmd_lesson(client, args):
+    action = args.action
+    if action == "axes":
+        s = client.lessons_summary()
+        emit(args, s, (
+            f"axes:   {' '.join(s['axes'])}\nrungs:  {' '.join(s['rungs'])}\nmodels: {' '.join(s['models'])} (or any id `guide` prints)\n"
+            f"log:    {s['candidate']} candidate, {s['proven']} proven, {s['promoted']} promoted, {s['retired']} retired"
+        ))
+        return
+    if action == "list":
+        rows = client.lessons(model=args.model, status=args.status, axis=args.axis, q=args.find)
+        if not args.status and not args.all:
+            rows = [x for x in rows if x.get("status") in ("candidate", "proven")]  # what the recipes do not say yet
+        emit(args, rows, "\n".join(_lesson_line(x) for x in rows) or "(no lessons match)")
+        return
+    if action == "show":
+        if not args.id:
+            raise UsageError("lesson show needs the lesson id (L0012)")
+        x = client.lesson(args.id)
+        emit(args, x, _lesson_detail(x))
+        return
+    if action == "add":
+        missing = [flag for flag, v in (("--axis", args.axis), ("--saw", args.saw), ("--rule", args.rule)) if not v]
+        if missing:
+            raise UsageError(f"lesson add needs {' '.join(missing)}: what you saw on the take, and the rule the next session should follow")
+        model = args.model or ""
+        if not model and args.workflow:
+            model = client.workflow(args.workflow).get("model") or ""
+        x = client.add_lesson(
+            axis=args.axis, observation=args.saw, rule=args.rule, model=model, workflow=args.workflow or "", rung=args.rung or "any",
+            target=args.target or "", project=args.project or "", evidence=_evidence(args.evidence),
+        )
+        emit(args, x, "filed " + _lesson_detail(x))
+        _review_due(x)
+        return
+    if action == "again":
+        if not args.id:
+            raise UsageError("lesson again needs the lesson id (L0012): the same thing showed up on another take")
+        x = client.sight_lesson(args.id, project=args.project or "", evidence=_evidence(args.evidence), note=args.note or "")
+        emit(args, x, "seen again " + _lesson_detail(x))
+        _review_due(x)
+        return
+    if action == "set":
+        if not args.id:
+            raise UsageError("lesson set needs the lesson id (L0012)")
+        if not any((args.rule, args.target, args.axis, args.model)):
+            raise UsageError("lesson set changes --rule, --target, --axis or --model on a lesson still waiting for review; its status is the user's")
+        x = client.set_lesson(args.id, rule=args.rule, target=args.target, axis=args.axis, model=args.model)
+        emit(args, x, _lesson_detail(x))
+        return
+    raise UsageError(f"unknown lesson action {action}")
 
 
 def cmd_commands(client, args):
@@ -864,12 +1084,38 @@ def refuse_local_paths(text: str) -> None:
 def cmd_post(client, args, kind="agent"):
     slug = need_project(args)
     refuse_local_paths(args.text)
-    result = client.post_message(slug, args.text, kind=kind, attachments=args.attach or None)
+    result = client.post_message(slug, args.text, kind=kind, attachments=args.attach or None, answers=getattr(args, "answers", None))
     emit(args, result, describe_result(result))
 
 
 def cmd_blocker(client, args):
     cmd_post(client, args, kind="blocker")
+
+
+def cmd_plan(client, args):
+    """The renders you mean to send next and have not queued: the bar counts them in its time
+    until the GPU is free. The server estimates them; you only say which."""
+    slug = need_project(args)
+    if args.clear and args.bins:
+        raise UsageError("plan: either bins or --clear, not both")
+    params = json.loads(args.params) if args.params else {}
+    if args.quarter:
+        params["quarter"] = True
+    if args.draft:
+        params["draft"] = True
+    items = [] if args.clear else [{"bin": b, "params": params} for b in args.bins]
+    if not args.clear and not items:
+        raise UsageError("plan: name the bins you will render next (one per render), or --clear")
+    result = client.command(slug, "set_render_plan", {"items": items})
+    emit(args, result, f"plan: {len(items)} render(s) to come" if items else "plan cleared")
+
+
+def cmd_report(client, args):
+    slug = need_project(args)
+    refuse_local_paths(args.text)
+    refuse_local_paths(args.why)
+    result = client.post_message(slug, args.text, kind="report", attachments=args.attach or None, why=args.why)
+    emit(args, result, describe_result(result))
 
 
 def cmd_enhance_requests(client, args):
@@ -1057,6 +1303,29 @@ def cmd_generate(client, args):
             result = {**result, "woke": woke}
     else:
         human = describe_result(result)
+    emit(args, result, human)
+
+
+def cmd_refmod(client, args):
+    """Build (or rebuild) a bin's MiniMax H3 RefMod from every image in its gallery; ``--wait``
+    blocks until the build lands (or a note needs you first), like ``generate --wait``."""
+    slug = need_project(args)
+    result = client.command(slug, "build_refmod", {"bin": args.bin})
+    gen = result.get("generation")
+    human = describe_result(result)
+    if args.wait and gen:
+        try:
+            woke = client.wait_for_inbox(slug, cursor=client.cursor, jobs=(gen["id"],), mode=client.mode, poll_s=args.poll, timeout_s=args.timeout or 540.0)
+        except TimeoutError:
+            woke = []
+        if any(w.get("kind") == "job" and w.get("id") == gen["id"] for w in woke):
+            detail = client.bin(slug, args.bin)
+            rm = detail.get("refmod") or {}
+            human += f"\nrefmod: {rm.get('id') or 'did not land'} tokens={rm.get('tokens') or '?'}; bind it with `cmd bind_reference` media={rm.get('id')}"
+            result = {**result, "refmod": rm}
+        else:
+            human += f"\nRETURNED EARLY ({'something needs you' if woke else 'the wait timed out'}); build {gen['id']} keeps going -- `watch --project {slug} --jobs {gen['id']}`"
+            result = {**result, "woke": woke}
     emit(args, result, human)
 
 
@@ -1403,7 +1672,9 @@ def cmd_end(client, args):
     posted = None
     if args.summary:
         # the wrap-up is the next session's opening context; it has to land before the session closes
-        posted = client.post_message(slug, args.summary, kind="agent", attachments=args.attach or None)
+        # the last word closes the user's plain notes with it; a reply on a take's card still needs its verdict
+        owed = [m["id"] for m in client.open_notes(slug) if m.get("kind") == "user"]
+        posted = client.post_message(slug, args.summary, kind="agent", attachments=args.attach or None, answers=owed or None)
     result = client.end(slug)
     save_state(slug, session=None)
     human = describe_result(result)
@@ -1525,7 +1796,7 @@ def cmd_tool(client, args) -> int:
 
 HANDLERS = {
     "projects": cmd_projects, "create": cmd_create, "workflows": cmd_workflows, "loras": cmd_loras, "wait": cmd_wait, "connect": cmd_connect, "project": cmd_project, "bin": cmd_bin,
-    "inbox": cmd_inbox, "watch": cmd_watch, "post": cmd_post, "blocker": cmd_blocker, "cmd": cmd_cmd, "generate": cmd_generate,
+    "inbox": cmd_inbox, "watch": cmd_watch, "stream": cmd_stream, "post": cmd_post, "blocker": cmd_blocker, "report": cmd_report, "plan": cmd_plan, "cmd": cmd_cmd, "generate": cmd_generate, "refmod": cmd_refmod,
     "propose-shots": cmd_propose_shots,
     "jobs": cmd_jobs, "end": cmd_end, "thumb": cmd_thumb,
     "enhance-requests": cmd_enhance_requests, "enhance-reply": cmd_enhance_reply,
@@ -1533,7 +1804,7 @@ HANDLERS = {
     "frames": cmd_frames, "guide": cmd_guide, "commands": cmd_commands, "upload": cmd_upload, "gif": cmd_gif, "status": cmd_status,
     "file": cmd_file, "keep": cmd_keep, "seen": cmd_seen, "notes": cmd_notes, "answer": cmd_answer, "resume": cmd_resume, "rules": cmd_rules,
     "withdraw": cmd_withdraw, "cancel": cmd_cancel, "restart-comfy": cmd_restart_comfy,
-    "sequence": cmd_sequence, "tools": cmd_tools, "tool": cmd_tool, "publish": cmd_publish,
+    "sequence": cmd_sequence, "tools": cmd_tools, "tool": cmd_tool, "publish": cmd_publish, "lesson": cmd_lesson,
 }
 
 
@@ -1552,8 +1823,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--settings", default=None, help='JSON: {"width","height","image_workflow","video_workflow","image_prompt",...}')
     p.add_argument("--audio", default=None, help="a song file the project is built from: uploaded into a Music bin tagged music (music.md)")
     p = sub.add_parser("workflows", help="the workflows the server offers, with their kind; `runs` lists the user's recent ComfyUI runs; `import NAME` tags and saves one (workflow-import.md)")
-    p.add_argument("action", nargs="?", choices=["list", "runs", "import"], default="list")
-    p.add_argument("name", nargs="?", help="import: the workflow's name in THM (file stem)")
+    p.add_argument("action", nargs="?", choices=["list", "runs", "import", "model"], default="list")
+    p.add_argument("name", nargs="?", help="import: the workflow's name in THM (file stem); model: the workflow to tag")
+    p.add_argument("--model", default=None, help="import / model: the model this workflow drives (minimax-h3, ltx-2.5, ...), when the graph does not show it; kept against the graph, so it survives a rename. `model NAME --model none` forgets it")
     p.add_argument("--run", default=None, help="import: the ComfyUI run id (or a prefix) from `workflows runs`; default the newest")
     p.add_argument("--png", default=None, help="import: an output PNG carrying the graphs, instead of a run")
     p.add_argument("--kind", choices=["image", "video"], default=None, help="import: override the guessed kind")
@@ -1576,10 +1848,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("bin", help="bin detail: recipe, gallery, references with handles, capacity, active job")
     p.add_argument("bin")
     sub.add_parser("inbox", help="messages since the saved cursor; saves the new cursor")
-    p = sub.add_parser("watch", help="block until the user writes or decides (one project with --project, else whichever project needs you first); leaves the cursor for inbox to read. Returns 'quiet' every --timeout seconds: run it again, that is the idle loop")
+    p = sub.add_parser("watch", help="block until the user writes or decides (one project with --project, else every project that needs you, the first leading); leaves the cursor for inbox to read. Open notes come back once; seen ones never wake it again, so it blocks through a long job and still wakes on a new note, a decision, a mode change, a listed render or an enhance request, with the open ids as a reminder. Returns 'quiet' every --timeout seconds: run it again, that is the idle loop")
     p.add_argument("--poll", type=float, default=3.0)
     p.add_argument("--timeout", type=float, default=540.0, help="seconds before a quiet return (default 9 min, under a harness's 10-minute command limit); 0 = forever")
     p.add_argument("--jobs", default=None, help="generation ids, comma separated: also return when any of these renders finishes or fails (the one wait while renders run: a note still wakes you first)")
+    p = sub.add_parser("stream", help="never returns: one line per event (user note, decision, blocker, alert, mode or drafts change, open note, finished render, enhance request, session waiting or gone) across every project. Run it ONCE in the background (Monitor, persistent) at the start of a session; each line is a wake-up. It keeps its own record, moves no cursor, survives a server restart, and has no timeout and no idle exit")
+    p.add_argument("--poll", type=float, default=3.0)
+    p.add_argument("--remind", type=float, default=600.0, help="seconds between reminders while notes stay open and unanswered")
     sub.add_parser("sessions", help="every project with its session status, mode, blocker and pending count")
     p = sub.add_parser("mode", help="set the session mode: auto (full auto: loop; the finished candidate is the card), manual (approve every: every render proposed first), image_review (approve all output: every take is a card), video_review (approve all videos: every video take is a card), plan (plan only: revise the brief). --drafts on|off is a separate switch that rides with any mode")
     p.add_argument("mode", nargs="?", choices=["auto", "manual", "image_review", "video_review", "plan"])
@@ -1602,8 +1877,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--n", type=int, default=4, help="frames, 1-8")
     p.add_argument("--size", type=int, default=1024, help="long edge per frame")
-    p = sub.add_parser("guide", help="a workflow's prompt guide: the rules the Enhance button rewrites by")
+    p = sub.add_parser("guide", help="a workflow's prompt guide: the rules the Enhance button rewrites by, the model it drives, and the recipe file for that model")
     p.add_argument("workflow")
+    p = sub.add_parser("lesson", help="what a take taught you, kept across every project: `add` files one, `again L0012` says the same thing showed up elsewhere (a second project makes it proven), `list` reads the ones not yet in a recipe, `axes` lists the axes, rungs and models. Promotion into the skill is the user's review, never yours")
+    p.add_argument("action", choices=["list", "show", "add", "again", "set", "axes"])
+    p.add_argument("id", nargs="?", help="show / again / set: the lesson id (L0012)")
+    p.add_argument("--axis", default=None, help="add / list / set: what the lesson is about (see `lesson axes`)")
+    p.add_argument("--saw", default=None, help="add: what happened on the take, one sentence")
+    p.add_argument("--rule", default=None, help="add / set: the rule the next session should follow, one sentence, written as an instruction")
+    p.add_argument("--model", default=None, help="add / list / set: the model id `guide` prints; leave out for a lesson about every model")
+    p.add_argument("--workflow", default=None, help="add: the workflow the take came from; its model is looked up when --model is not given")
+    p.add_argument("--rung", choices=["draft", "hold", "full", "any"], default=None, help="add: the ladder rung the take was on")
+    p.add_argument("--target", default=None, help="add / set: where the rule would live: recipes/<model>.md, doctrine/filmmaking.md#continuity, doctrine/qc.md, SKILL.md, or system-prompt:<workflow>")
+    p.add_argument("--evidence", default=None, help="add / again: the takes that show it, media ids, comma separated")
+    p.add_argument("--note", default=None, help="again: a few words on how it showed up this time")
+    p.add_argument("--status", choices=["candidate", "proven", "promoted", "retired"], default=None, help="list: only this status")
+    p.add_argument("--find", default=None, help="list: only lessons whose text contains this")
+    p.add_argument("--all", action="store_true", help="list: promoted and retired ones too")
     p = sub.add_parser("commands", help="every command and its payload fields; one name for its detail")
     p.add_argument("name", nargs="?")
     p = sub.add_parser("upload", help="put a local file into a bin, with where it came from when you made it from a take")
@@ -1630,12 +1920,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--bin", default=None)
     p.add_argument("--bin-name", dest="bin_name", default=None)
-    sub.add_parser("notes", help="the user's notes you have read but not dealt with: your to-do list; watch does not block while any are open")
+    sub.add_parser("notes", help="the user's notes you have read but not dealt with: your to-do list; watch hands them back once, then blocks until something new")
     sub.add_parser("resume", help="the reconnect summary: mode, open notes, renders running or cut off by a restart, your last post, the project's rules (connect prints it too)")
     sub.add_parser("rules", help="the project's standing rules (QC actions, continuity): add with `cmd add_project_rule`, retire with `cmd remove_project_rule`")
     p = sub.add_parser("answer", help="close notes with what you did about them; the user reads it on the note")
     p.add_argument("notes", nargs="+", help="message ids, from inbox or notes")
     p.add_argument("--did", required=True, help='a few words: "quarter re-render queued", "fixed in take 11", "waiting on your yes on the P05 card"')
+    p.add_argument("--verdict", choices=["pass", "fail"], default=None, help="required for a reply the user typed on a take's card: judge their words. A problem or a fix to make = fail (the take is marked failed from their note); keep-it plus something else to do = pass (the card is approved)")
     p = sub.add_parser("withdraw", help="take back one of your own cards still waiting for the user (a card posted in a mode that needed none): it closes with your reason on it; nothing runs, nothing is undone")
     p.add_argument("change", help="the card's change id")
     p.add_argument("--reason", default=None, help="why, in a few words; the user reads it on the closed card")
@@ -1646,12 +1937,24 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("restart-comfy", help="stop and start ComfyUI through the server (the user's own restart script); live renders are queued again and start when it answers. On your own only in an auto session on --project; otherwise only with --requested")
     p.add_argument("--requested", action="store_true", help="the user asked for this in the feed")
     p.add_argument("--reason", default=None, help="why (a stalled render, ComfyUI not answering); goes in the feed")
-    p = sub.add_parser("post", help="post an agent message")
+    p = sub.add_parser("post", help="post an agent message. While any of the user's notes is open the post is refused unless it names them with --answers (it closes them)")
     p.add_argument("text")
     p.add_argument("--attach", action="append", help="media id to attach (repeatable)")
+    p.add_argument("--answers", nargs="+", default=None, help="the open note ids this post answers; it closes them")
     p = sub.add_parser("blocker", help="post a blocker: the user must act before you continue")
     p.add_argument("text")
     p.add_argument("--attach", action="append")
+    p.add_argument("--answers", nargs="+", default=None, help="the open note ids this blocker answers; it closes them")
+    p = sub.add_parser("plan", help="the renders you intend to send next but have not queued (one bin per render, in order; repeat a bin for two takes): the user's bar counts them in its time until the GPU is free. Replaces the plan; each entry goes as you queue its bin. --clear when the run is called off")
+    p.add_argument("bins", nargs="*", help="bin ids, one per planned render")
+    p.add_argument("--quarter", action="store_true", help="they will go at quarter size")
+    p.add_argument("--draft", action="store_true", help="they will go as drafts")
+    p.add_argument("--params", default=None, help="other render settings as JSON, as generate takes them")
+    p.add_argument("--clear", action="store_true", help="nothing more is planned")
+    p = sub.add_parser("report", help="you stopped with the goal reached (auto mode): what you achieved, and --why you stopped; a card with no buttons that waits on the user until they have seen it")
+    p.add_argument("text", help="what you achieved, in the user's terms")
+    p.add_argument("--why", required=True, help="why you stopped here (the goal is met, what is left is the user's call)")
+    p.add_argument("--attach", action="append", help="media id to attach (repeatable): the finished pick or export")
     p = sub.add_parser("status", help="what you are doing right now, for the strip (no feed line): 'rewriting the prompt for Video 6'")
     p.add_argument("text")
     sub.add_parser("enhance-requests", help="prompt rewrites the app is waiting on you for (system prompt + message each)")
@@ -1686,6 +1989,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--requested", action="store_true", help="the user asked for this in the feed: land it done, no approval card")
     p.add_argument("--card", action="store_true", help="ask anyway: this render owes a verdict")
     p.add_argument("--wait", action="store_true", help="wait for the render, but return early when a note, a decision or a mode change arrives (it says so; the render keeps going)")
+    p.add_argument("--poll", type=float, default=2.0)
+    p.add_argument("--timeout", type=float, default=None)
+    p = sub.add_parser("refmod", help="build (or rebuild) a bin's MiniMax H3 RefMod from every image in its gallery (at most 8; prune first). It lands on the bin, never as a take; bind it elsewhere with `cmd bind_reference media=<its id>`")
+    p.add_argument("bin")
+    p.add_argument("--wait", action="store_true", help="wait for the build, returning early when a note or a decision needs you (the build keeps going)")
     p.add_argument("--poll", type=float, default=2.0)
     p.add_argument("--timeout", type=float, default=None)
     p = sub.add_parser("sequence", help="the sequence: an ordered list of bins that plays each bin's current take and exports to one mp4 in its output bin. Alone: list the sequences")
@@ -1835,6 +2143,36 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+DIGEST_SKIP = ("watch", "stream", "guide", "commands", "tools", "tool", "wait", "projects", "sessions")
+
+
+def state_footer(client) -> str:
+    """The server's own statement of the rules in force, printed after every project call: the
+    agent re-reads it each time instead of relying on its memory of the last mode switch. The card
+    line stops a wait for a card when none is waiting."""
+    n = client.pending_cards
+    cards = "" if n is None else (f" | cards waiting on the user: {n}" if n else " | no card is waiting on the user (nothing to wait for; if this mode owes a card, present it)")
+    qc = ""
+    if client.qc_owed:
+        qc = f" | takes waiting for YOUR QC ({len(client.qc_owed)}): {' '.join(q['media'] for q in client.qc_owed)} -- look at each and mark_take pass or fail"
+    return f"[state {mode_label(client.mode)}] {client.rules}{cards}{qc}{not_listening(client)}"
+
+
+LISTEN_STALE_S = 30.0
+
+
+def not_listening(client) -> str:
+    """The warning at the moment an agent would end its turn: nothing is polling for the user's
+    notes, so a note sent now waits until someone prods. Silent when the server cannot be asked."""
+    try:
+        listening = client.agent_status().get("listening_s")
+    except (ThmError, OSError):
+        return ""
+    if listening is not None and listening <= LISTEN_STALE_S:
+        return ""
+    return " | NOT LISTENING: nothing is waiting for the user's notes. Start `cli.py stream` as a persistent background Monitor now, and never end a turn without it"
+
+
 def main(argv: list[str] | None = None, *, transport=None) -> int:
     args = build_parser().parse_args(argv)
     saved = load_state(args.project) if args.project else {}
@@ -1848,19 +2186,23 @@ def main(argv: list[str] | None = None, *, transport=None) -> int:
         rc = HANDLERS[args.command](client, args)
         if isinstance(rc, int) and rc != 0:
             return rc
+        if args.project and client.rules and not args.json and args.command not in DIGEST_SKIP:
+            print(state_footer(client))
         if args.project and client.mode and client.mode != saved.get("mode"):
             # the mode this agent has now seen; the next changing command carries it
             save_state(args.project, mode=client.mode)
             if saved.get("mode") and args.command != "inbox":
-                print(f"MODE CHANGED on {args.project}: {saved.get('mode')} -> {client.mode}. Re-plan for {client.mode} before the next step", file=sys.stderr)
+                print(f"MODE CHANGED on {args.project}: {mode_label(saved.get('mode'))} -> {mode_label(client.mode)}. Re-plan for {mode_label(client.mode)} before the next step", file=sys.stderr)
     except ThmError as exc:
         print(f"ERROR {exc.status} {exc.code}: {exc.detail}", file=sys.stderr)
         if exc.code == "mode_changed":
             # not seen yet: every changing call (posts too) stays refused until `inbox` is read,
             # so the rest of a chained shell line cannot run on the old plan
             verb = getattr(args, "name", None) or args.command
+            if exc.extra.get("rules"):
+                print(f"RULES NOW: {exc.extra['rules']}", file=sys.stderr)
             print(
-                f"MODE CHANGED to {exc.extra.get('mode')}: this {verb} did not run, and no command or post will until you run "
+                f"MODE CHANGED to {mode_label(exc.extra.get('mode'))}: this {verb} did not run, and no command or post will until you run "
                 "`inbox` (unpiped: read every item, the user may have answered too). Re-plan for the new mode, then act. "
                 "Anything earlier in the same shell line already ran.",
                 file=sys.stderr,

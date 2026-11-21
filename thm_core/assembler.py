@@ -137,10 +137,13 @@ class Capacity:
     found: bool = False
     image_slots: int = 0
     video_slots: int = 0
+    # MiniMax H3 RefMod slots (``THM-RefMods`` loader, mod_1..mod_8): a bin's RefMod binds here
+    refmod_slots: int = 0
     supports_start_frame: bool = False
     supports_end_frame: bool = False
     slot_node_ids: list[str] = field(default_factory=list)  # image slots, wiring order
     video_slot_node_ids: list[str] = field(default_factory=list)  # THM-VideoReference, node-id order
+    refmod_slot_node_ids: list[str] = field(default_factory=list)  # "<loader id>.mod_N", slot order
     addresses_by_token: bool = False
     # a THM-IsDraft switch: the workflow has a draft setting of its own, turned on per render
     supports_draft: bool = False
@@ -150,7 +153,11 @@ class Capacity:
     error: str | None = None
 
     def slots_for(self, media_type: str) -> int:
-        return self.image_slots if media_type == "image" else self.video_slots
+        if media_type == "image":
+            return self.image_slots
+        if media_type == "refmod":
+            return self.refmod_slots
+        return self.video_slots if media_type == "video" else 0
 
 
 def workflow_capacity(workflow_name: str, workflows_dir: Path | None = None) -> Capacity:
@@ -163,8 +170,9 @@ def workflow_capacity(workflow_name: str, workflows_dir: Path | None = None) -> 
         return Capacity(found=False, error="workflow not found")
     try:
         workflow = caps.load_workflow_dict(path)
-        slots = caps.wc.discover_image_reference_slots(workflow)
+        slots = caps.wc.discover_image_reference_slots(workflow, max_slots=caps.wc.MAX_IMAGE_REFERENCE_SLOTS_THM)
         video_slots_found = caps.wc.discover_video_reference_slots(workflow)
+        refmod_slots_found = caps.wc.discover_refmod_slots(workflow)
         frames = caps.wc.discover_video_frame_input_support(workflow)
         draft = caps.wc.supports_draft(workflow)
         size = caps.wc.supports_size(workflow)
@@ -182,14 +190,17 @@ def workflow_capacity(workflow_name: str, workflows_dir: Path | None = None) -> 
     video_slots = len(video_ids)
     if profile.video_slots is not None:
         video_slots = min(video_slots, profile.video_slots)
+    refmod_ids = [s.binding_key for s in refmod_slots_found]
     return Capacity(
         found=True,
         image_slots=image_slots,
         video_slots=video_slots,
+        refmod_slots=len(refmod_ids),
         supports_start_frame=bool(frames.supports_start_frame),
         supports_end_frame=bool(frames.supports_end_frame),
         slot_node_ids=node_ids,
         video_slot_node_ids=video_ids,
+        refmod_slot_node_ids=refmod_ids,
         addresses_by_token=profile.addresses_by_token,
         supports_draft=draft,
         supports_size=size,
@@ -208,6 +219,28 @@ def _guess_kind(path: str, workflows_dir: Path) -> Kind:
         return "image"
     video = vscan.video if not vscan.error else None
     return "video" if video is not None and (video.has_video_generator or video.has_save_video) else "image"
+
+
+REFMOD_FOLDER = "thm"  # the subfolder under the refmods root THM saves into: thm/<project-slug>/<bin-slug>
+
+
+def refmod_subfolder(project: Project) -> str:
+    return f"{REFMOD_FOLDER}/{project.slug}"
+
+
+def refmod_loader_name(project: Project, media) -> str:
+    """What the ``THM-RefMods`` loader lists a RefMod file as: its path under the refmods root
+    without the extension, forward slashes (``thm/rail-dawn/mara``). Read off the file name so a
+    RefMod made elsewhere (another root, an upload) still resolves."""
+    path = str(getattr(media, "path", "") or "").replace("\\", "/")
+    stem = path.rsplit("/", 1)[-1]
+    if stem.lower().endswith(".safetensors"):
+        stem = stem[: -len(".safetensors")]
+    marker = f"/{REFMOD_FOLDER}/"
+    if marker in path:
+        rel = path[path.rindex(marker) + 1 :]
+        return rel[: -len(".safetensors")] if rel.lower().endswith(".safetensors") else rel
+    return stem
 
 
 @dataclass
@@ -249,6 +282,9 @@ def _slot_for(kind: Kind, resolved: ResolvedReference, capacity: Capacity | None
     if resolved.ordinal is None or resolved.media is None:
         return None
     n = resolved.ordinal
+    if resolved.media.type == "refmod":
+        ids = capacity.refmod_slot_node_ids if capacity else []
+        return ids[n - 1] if n <= len(ids) else None
     if resolved.media.type != "image":
         ids = capacity.video_slot_node_ids if capacity else []
         return ids[n - 1] if n <= len(ids) else None
@@ -280,17 +316,24 @@ def assemble(
 
     for r in resolved:
         bin_name = r.bin.name if r.bin else r.handle
+        is_refmod = r.media is not None and r.media.type == "refmod"
         fmt = None
-        if r.media is not None and r.ordinal is not None:
+        if r.media is not None and r.ordinal is not None and not is_refmod:
             fmt = profile.image if r.media.type == "image" else profile.video
+        # a RefMod has no token: the latent rides the conditioning and the model binds it to the
+        # subject the prompt describes, so its mention reads as the bin's plain name
         mapping[r.handle] = fmt.format(n=r.ordinal) if fmt else bin_name
         slot = _slot_for(kind, r, capacity)
         references.append(
             GenerationReference(ref=r.reference.id, media=r.reference.media, handle=r.handle, slot=slot, ordinal=r.ordinal)
         )
         if slot and r.path:
-            paths_by_slot[slot] = r.path
-        if r.ordinal is not None and profile.prelude:
+            # a RefMod slot takes the loader name (``thm/<project>/<bin>``), never the file path
+            paths_by_slot[slot] = refmod_loader_name(project, r.media) if is_refmod else r.path
+        if is_refmod and slot and r.bin is not None and r.bin.description.strip():
+            # the subject line the H3 prompt guide asks for, from the bin's own description
+            prelude.append(f"{bin_name}: {r.bin.description.strip()}")
+        if r.ordinal is not None and profile.prelude and not is_refmod:
             prelude.append(
                 profile.prelude.format(
                     n=r.ordinal,
@@ -329,6 +372,10 @@ def assemble(
         for ref in bin_.references:
             if ref.handle not in used:
                 warnings.append(AssemblyWarning("unused_handle", ref.handle, f"@{ref.handle} appears nowhere in the prompt"))
+    for r in resolved:
+        # a RefMod bound past the loader's slots rides nothing: the user should know before the render
+        if r.media is not None and r.media.type == "refmod" and r.ordinal is not None and capacity.refmod_slots and r.ordinal > capacity.refmod_slots:
+            warnings.append(AssemblyWarning("unused_handle", r.handle, f"@{r.handle} is past the workflow's {capacity.refmod_slots} RefMod slot(s)"))
 
     return AssembledPrompt(
         prompt_typed=bin_.prompt,

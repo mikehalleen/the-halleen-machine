@@ -201,6 +201,26 @@ def test_item_mix_merges_validates_and_needs_a_line_when_it_departs(world):
     assert the_seq(p, seq).items[1].mix.reviewed_start_frame == 96 and "summary" not in the_seq(p, seq).items[1].agent
 
 
+def test_a_clone_keeps_its_layers_and_settings_refuse_to_stand_in_for_one(world):
+    from thm_core.commands import CloneSequence, SetSequenceAgent
+
+    store, p, env = world
+    live_session(p)
+    seq, bins = built(store, p, env, 4.0, 4.0)
+    m = song(p)
+    execute(store, p, SetSequenceLayer(sequence=seq, layer={"id": "music", "media": m, "source_in_s": 12.0, "gain_db": -6}, summary="song under it all"), AGENT, env=env)
+    execute(store, p, SetItemMix(sequence=seq, bin=bins[0], layers={"music": -8}, summary="music -8 dB under the line"), AGENT, env=env)
+    copy_ = the_seq(p, execute(store, p, CloneSequence(sequence=seq), USER, env=env).sequence)
+    assert [(x.id, x.media, x.source_in_s, x.gain_db) for x in copy_.layers] == [("music", m, 12.0, -6.0)]
+    assert copy_.items[0].mix.layers == {"music": -8}
+    assert copy_.layers[0] is not the_seq(p, seq).layers[0]
+    # a layer's position written as a setting would be stored and move nothing: refused, with the way
+    for props in ({"music": {"start_frame": 48}, "summary": "song later"}, {"start_frame": 48, "summary": "song later"}, {"layers": [], "summary": "x"}):
+        exc = refused("layer_setting", lambda props=props: execute(store, p, SetSequenceAgent(sequence=seq, props=props), AGENT, env=env))
+        assert "set_sequence_layer" in str(exc)
+    execute(store, p, SetSequenceAgent(sequence=seq, props={"walla_bed": "v5", "summary": "song under it all, walla bed"}), AGENT, env=env)
+
+
 # -- derived timing ----------------------------------------------------------------------
 
 

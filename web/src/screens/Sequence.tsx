@@ -18,6 +18,23 @@ import { useDeleteSequence } from "../layout/useDeleteSequence";
  * and playback opens the row it is on. Agent edits land live through the project event; the feed
  * says what moved.
  */
+function readFocus(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeFocus(key: string, bin: string | null) {
+  try {
+    if (bin) sessionStorage.setItem(key, bin);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // no storage (a private window): the row simply is not remembered
+  }
+}
+
 export function SequenceRoute() {
   const { slug, seqId } = useParams();
   const { wide } = useBreakpoint();
@@ -29,17 +46,27 @@ export function SequenceRoute() {
   const command = useCommand(slug);
   const deleteSeq = useDeleteSequence(slug, project.data?.bins, seqId);
 
-  // the item in focus: the player is parked on it and its row is open
-  const [current, setCurrent] = useState<string | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
-  const onOpen = useCallback((bin: string | null) => {
-    setOpen(bin);
-    if (bin) setCurrent(bin);
-  }, []);
-  const onCurrent = useCallback((bin: string) => {
-    setCurrent(bin);
-    setOpen(bin);
-  }, []);
+  // the item in focus: the player is parked on it and its row is open. Kept for the tab, so
+  // coming back from the clipper (or a bin) lands on the row you left, not the top of a long list
+  const focusKey = `thm.seqFocus.${slug}.${seqId}`;
+  const [current, setCurrent] = useState<string | null>(() => readFocus(focusKey));
+  const [open, setOpen] = useState<string | null>(() => readFocus(focusKey));
+  const onOpen = useCallback(
+    (bin: string | null) => {
+      setOpen(bin);
+      if (bin) setCurrent(bin);
+      writeFocus(focusKey, bin);
+    },
+    [focusKey],
+  );
+  const onCurrent = useCallback(
+    (bin: string) => {
+      setCurrent(bin);
+      setOpen(bin);
+      writeFocus(focusKey, bin);
+    },
+    [focusKey],
+  );
 
   const run = (name: string, body: Record<string, unknown>, done?: (desc: string) => void) =>
     new Promise<void>((resolve, reject) =>

@@ -1,21 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useHealth } from "../api/client";
 import type { JobOut, ProjectCard, ProjectDetail } from "../api/types";
 import { jobStepLabel } from "../components/JobProgress";
 import { LATER_GLYPH } from "../components/LaterToggle";
 import { VeilGlyph } from "../components/VeilGlyph";
 import type { Veil } from "./veil";
 
-/** The bar's leading status dot, as a link to the ComfyUI renders go to (a new tab), when its
- * address is known: one click from any screen to the machine's queue. */
-function StatusDot({ className, url }: { className: string; url: string }) {
-  if (!url) return <span className={`dot ${className}`} />;
-  return (
-    <a className="dot-link" href={url} target="_blank" rel="noopener noreferrer" title={`open ComfyUI (${url}) in a new tab`} aria-label="Open ComfyUI in a new tab">
-      <span className={`dot ${className}`} />
-    </a>
-  );
+/** The bar's leading status dot: rendering or idle. Only a sign -- it once opened ComfyUI, and
+ * sat where a stray tap landed too often. */
+function StatusDot({ className }: { className: string }) {
+  return <span className={`dot ${className}`} />;
 }
 
 /** The render that has the bar's line: the machine's, whichever project it is for. */
@@ -64,6 +58,62 @@ export function pickRender(slug: string | undefined, liveJobs: JobOut[] | undefi
   };
 }
 
+/** How much of a running render is behind it, 0..1: the step of the pass, across the passes;
+ * else the runner's percent; nothing yet for one still waiting. */
+function doneFraction(job: JobOut): number {
+  if (job.status !== "running") return 0;
+  if (job.step != null && job.steps) {
+    const inPass = Math.max(0, Math.min(1, job.step / job.steps));
+    if (job.passes && job.pass_no) return Math.max(0, Math.min(1, (job.pass_no - 1 + inPass) / job.passes));
+    return inPass;
+  }
+  if (job.progress != null) return Math.max(0, Math.min(1, job.progress / 100));
+  return 0;
+}
+
+/** ComfyUI seconds still owed on one render: its estimate, less the share of it already run. */
+function owed(job: JobOut): number | null {
+  if (job.estimate_s == null) return null;
+  return job.estimate_s * (1 - doneFraction(job));
+}
+
+/**
+ * Time until the GPU is free: every project (private ones too), every render committed --
+ * queued, running, or planned by the agent and not sent yet -- by the server's estimates
+ * (renders like it, ComfyUI's own clock), the running one prorated by its step. The open
+ * project's live jobs are event-fed and stand in for its card's. ``unknown`` counts renders
+ * with no estimate yet (no render of their kind has landed anywhere); ``planned`` the agent's.
+ */
+export function timeToDone(slug: string | undefined, liveJobs: JobOut[] | undefined, cards: ProjectCard[] | undefined): { seconds: number; unknown: number; planned: number } {
+  let seconds = 0;
+  let unknown = 0;
+  let planned = 0;
+  for (const card of cards ?? []) {
+    seconds += card.planned_estimate_s;
+    unknown += card.planned_unestimated;
+    planned += card.planned;
+    if (card.slug === slug && liveJobs) {
+      for (const job of liveJobs) {
+        const left = owed(job);
+        if (left == null) unknown += 1;
+        else seconds += left;
+      }
+    } else if (card.generating > 0) {
+      const lead = card.generating_job;
+      seconds += card.generating_estimate_s;
+      unknown += card.generating_unestimated;
+      if (lead?.estimate_s != null) seconds -= lead.estimate_s * doneFraction(lead);
+    }
+  }
+  return { seconds, unknown, planned };
+}
+
+/** `12m`, `85m`, `1.4h`: whole minutes up to 90, hours after that. */
+export function formatEta(seconds: number): string {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes <= 90 ? `${minutes}m` : `${(seconds / 3600).toFixed(1)}h`;
+}
+
 /** 0..100 for the wash and the edge: the step when there is one, else the runner's percent. */
 export function renderProgress(job: JobOut): number {
   if (job.status !== "running") return 0;
@@ -85,7 +135,7 @@ export function phaseWord(job: JobOut): string {
 export interface Elsewhere {
   /** sessions waiting or live, every project */
   live: number;
-  /** pending cards + open blockers on every project's session */
+  /** pending cards + open blockers + unseen reports on every project's session */
   needsYou: number;
 }
 
@@ -95,7 +145,7 @@ export interface Elsewhere {
 export function projectAttention(p: ProjectCard): Elsewhere {
   const s = p.agent_session?.status;
   if (s !== "live" && s !== "waiting") return { live: 0, needsYou: 0 };
-  return { live: 1, needsYou: p.pending_changes + (p.blocker ? 1 : 0) };
+  return { live: 1, needsYou: p.pending_changes + (p.blocker ? 1 : 0) + (p.report ? 1 : 0) };
 }
 
 export function summarizeAll(cards: ProjectCard[] | undefined): Elsewhere {
@@ -155,9 +205,27 @@ export function SystemBar({
   const session = project?.agent_session ?? null;
   const status = session?.status ?? "none";
   const sessionOn = status === "waiting" || status === "live";
-  const pending = (project?.pending_changes ?? 0) + (project?.blocker ? 1 : 0);
+  const pending = (project?.pending_changes ?? 0) + (project?.blocker ? 1 : 0) + (project?.report ? 1 : 0);
 
   const render = pickRender(slug, liveJobs, projects);
+  const eta = timeToDone(slug, liveJobs, projects);
+  const etaSpan =
+    eta.seconds > 0 ? (
+      <span
+        className="bar-eta"
+        title={[
+          `about ${formatEta(eta.seconds)} until the GPU is free, every project`,
+          eta.planned ? `${eta.planned} of them planned by the agent and not sent yet` : "",
+          eta.unknown ? `${eta.unknown} more with no estimate yet` : "",
+          "from how long renders like these took; the wait in ComfyUI's queue is not counted",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      >
+        {formatEta(eta.seconds)}
+        {eta.unknown > 0 && "+"}
+      </span>
+    ) : null;
   const progress = render ? renderProgress(render.job) : 0;
   const all = summarizeAll(projects);
   const absent = agentAvailable === false && !sessionOn;
@@ -183,20 +251,17 @@ export function SystemBar({
     };
   }, [explain]);
 
-  // this project's ComfyUI when it names one, else the server's
-  const health = useHealth();
-  const comfyUrl = (project?.comfy?.api_base || health.data?.comfy_url || "").trim();
-
   const line = render ? (
     <span className="bar-line" aria-live="polite">
-      <StatusDot className="is-render" url={comfyUrl} />
+      <StatusDot className="is-render" />
       <span className="bar-word">{phaseWord(render.job)}</span>
       {jobStepLabel(render.job) && <span className="bar-step">{jobStepLabel(render.job)}</span>}
       <span className="bar-sep">·</span>
       <Link to={`/p/${encodeURIComponent(render.slug)}`} className="bar-project" title={`open ${render.projectName}`}>
         {render.projectName}
       </Link>
-      {render.binName && (
+      {/* a phone has room for the project and the counts, not the bin as well */}
+      {render.binName && !phone && (
         <>
           <span className="bar-sep">/</span>
           {render.binId ? (
@@ -209,11 +274,14 @@ export function SystemBar({
         </>
       )}
       {render.queueDepth > 0 && <span className="bar-queued">{phone ? `+${render.queueDepth}` : `+${render.queueDepth} queued`}</span>}
+      {etaSpan}
     </span>
   ) : (
     <span className="bar-line">
-      <StatusDot className="is-standby" url={comfyUrl} />
+      <StatusDot className="is-standby" />
       <span className="bar-idle">idle</span>
+      {/* between the agent's renders: nothing in ComfyUI, the run not over */}
+      {etaSpan}
     </span>
   );
 
@@ -299,7 +367,8 @@ export function SystemBar({
         >
           {LATER_GLYPH} {heldCount}
           {!phone && " later"}
-          <span className="bar-pill-go">{releasing ? "starting…" : "start →"}</span>
+          {/* a phone keeps the arrow and gives the room to the render line */}
+          <span className="bar-pill-go">{releasing ? (phone ? "…" : "starting…") : phone ? "→" : "start →"}</span>
         </button>
       )}
       {phone && !!project?.private && veil && (

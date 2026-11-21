@@ -100,11 +100,13 @@ def test_reject_retitle_restores_the_title_and_a_slug_change_every_referencing_b
     s = add_bin(p, "Image 1", "img.json")
     bind(p, s, add_media(p, mara))
     p.bins_by_id[s].prompt = "@mara.png waits"
-    # the agent retitles: a title only, the prompt never moves
+    # the agent retitles: the handle follows, in every referencing bin, and a reject undoes all of it
     ch = execute(store, p, SetBinField(bin=mara, field="name", value="Mara Vane", card=True), AGENT, env=env).change
-    assert p.bins_by_id[mara].name == "Mara Vane" and p.bins_by_id[s].prompt == "@mara.png waits"
+    assert p.bins_by_id[mara].name == "Mara Vane" and p.bins_by_id[s].prompt == "@mara-vane.png waits"
+    assert ch.target.type == "project"
     decide(store, p, ch.id, "reject", None, USER, env=env)
     assert p.bins_by_id[mara].name == "Mara"
+    assert p.bins_by_id[s].prompt == "@mara.png waits" and p.bins_by_id[s].references[0].handle == "mara.png"
     # the user moves the handle: every referencing bin follows, and the rewrite is one change
     r = execute(store, p, SetBinField(bin=mara, field="slug", value="mara-vane"), USER, env=env)
     assert p.bins_by_id[s].prompt == "@mara-vane.png waits" and r.change.target.type == "project"

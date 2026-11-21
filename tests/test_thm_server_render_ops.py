@@ -333,7 +333,7 @@ def test_an_answer_behind_the_inbox_is_refused_like_a_post(tmp_path):
         first = http.post(f"{base}/commands/post_message", json={"text": "fix the extra arm"}).json()["messages"][0]["id"]
         agent.inbox(world.slug)
         # a second note lands while the agent works on the first
-        http.post(f"{base}/commands/post_message", json={"text": "and make it blue"})
+        second = http.post(f"{base}/commands/post_message", json={"text": "and make it blue"}).json()["messages"][0]["id"]
         try:
             agent.post_message(world.slug, "re-rendering without the arm")
         except ThmError as exc:
@@ -348,7 +348,7 @@ def test_an_answer_behind_the_inbox_is_refused_like_a_post(tmp_path):
             raise AssertionError("the answer should have been refused: the note would close with no reply posted")
         assert first in [m["id"] for m in agent.open_notes(world.slug)]
         agent.inbox(world.slug)
-        agent.post_message(world.slug, "re-rendering without the arm, in blue")
+        agent.post_message(world.slug, "re-rendering without the arm, in blue", answers=[m["id"] for m in agent.open_notes(world.slug)])
         agent.answer_notes(world.slug, [first], "re-render queued")
         assert first not in [m["id"] for m in agent.open_notes(world.slug)]
         # a caller with no cursor at all (a harness script) is not held

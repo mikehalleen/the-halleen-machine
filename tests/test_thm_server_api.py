@@ -365,14 +365,14 @@ def test_retitle_over_rest_leaves_handles_and_a_slug_change_rewrites_them(world)
     base = f"/api/projects/{world.slug}/commands"
     r = world.client.post(base + "/set_bin_field", json={"bin": world.mara, "field": "name", "value": "Mara Vane"})
     assert r.status_code == 200, r.text
-    assert r.json()["change"]["description"] == "Mara renamed to Mara Vane"
-    video = world.client.get(f"/api/projects/{world.slug}/bins/{world.video}").json()
-    assert video["bin"]["prompt"] == "@mara.png at the rail"
-    r = world.client.post(base + "/set_bin_field", json={"bin": world.mara, "field": "slug", "value": "mara-vane"})
-    assert r.status_code == 200, r.text
-    assert r.json()["change"]["description"] == "Mara Vane - handle @mara is now @mara-vane (1 bin references it)"
+    assert r.json()["change"]["description"] == "Mara renamed to Mara Vane (handle @mara is now @mara-vane, 1 bin references it)"
     video = world.client.get(f"/api/projects/{world.slug}/bins/{world.video}").json()
     assert video["bin"]["prompt"] == "@mara-vane.png at the rail" and [x["handle"] for x in video["references"]] == ["mara-vane.png", "mara-vane.png.2"]
+    r = world.client.post(base + "/set_bin_field", json={"bin": world.mara, "field": "slug", "value": "mara"})
+    assert r.status_code == 200, r.text
+    assert r.json()["change"]["description"] == "Mara Vane - handle @mara-vane is now @mara (1 bin references it)"
+    video = world.client.get(f"/api/projects/{world.slug}/bins/{world.video}").json()
+    assert video["bin"]["prompt"] == "@mara.png at the rail" and [x["handle"] for x in video["references"]] == ["mara.png", "mara.png.2"]
     # the agent may retitle but never move a handle
     r = world.client.post(base + "/set_bin_field", json={"bin": world.mara, "field": "slug", "value": "x"}, headers={"X-THM-Actor": "agent"})
     assert r.status_code >= 400
@@ -465,7 +465,7 @@ def test_post_message_context_names_what_the_user_was_looking_at(world):
     r = world.client.post(base, json={"text": "this take needs a wider shot", "context": {"bin": world.image, "media": world.take}})
     assert r.status_code == 200, r.text
     msg = r.json()["messages"][0]
-    assert msg["context"] == {"bin": world.image, "bin_name": "Image 1", "media": world.take, "media_label": "take 1", "sequence": None, "sequence_name": "", "position": None}
+    assert msg["context"] == {"bin": world.image, "bin_name": "Image 1", "media": world.take, "media_label": "take 1", "sequence": None, "sequence_name": "", "position": None, "hint": ""}
     # the agent's inbox carries it too
     inbox = world.client.get(f"/api/projects/{world.slug}/inbox", params={"cursor": 0}).json()
     assert inbox["messages"][-1]["context"]["media"] == world.take

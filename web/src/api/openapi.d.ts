@@ -631,6 +631,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/{name}/model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Workflow Model
+         * @description Say which model a workflow drives, for one whose graph does not show it. The answer is
+         *     kept against the graph's signature, so it survives a rename of the file.
+         */
+        post: operations["post_workflow_model_api_workflows__name__model_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/{name}": {
         parameters: {
             query?: never;
@@ -695,7 +716,8 @@ export interface paths {
          * Cancel Job
          * @description Stop a live render: kills the runner, drops the prompt from ComfyUI (deleted if queued,
          *     interrupted if executing), marks the generation cancelled. Not a command: a job is server
-         *     state, and the change that started the render stays as it was.
+         *     state, and the change that started the render stays as it was. The agent may cancel on its
+         *     own only in an auto session; elsewhere only when the user asked (``requested`` in the body).
          */
         post: operations["cancel_job_api_projects__slug__jobs__gen_id__cancel_post"];
         delete?: never;
@@ -718,6 +740,29 @@ export interface paths {
          * @description Drop one saved generation without rendering it. The change that saved it stays as it was.
          */
         post: operations["discard_held_api_projects__slug__held__gen_id__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/comfy/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart Comfy
+         * @description Stop and start ComfyUI through the user's script (``[advanced] restart_script``). Live
+         *     renders are stopped and queued again; they start when ComfyUI answers. The agent names the
+         *     project it acts for in ``slug``: on its own only in an auto session there, otherwise only
+         *     when the user asked (``requested``). The user's own call needs neither.
+         */
+        post: operations["restart_comfy_api_comfy_restart_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1047,7 +1092,8 @@ export interface paths {
          * Connect Channel
          * @description Start the consent for a new channel: answers Google's URL for the browser to open; the
          *     redirect lands on this machine, so only a browser here can finish it (``pc_only`` otherwise).
-         *     When it lands, the channel is this project's destination.
+         *     When it lands, the channel is on the server's list; the project points at it only once the
+         *     user picks it in the settings and saves.
          */
         post: operations["connect_channel_api_projects__slug__youtube_connect_post"];
         /** Cancel Connect */
@@ -1216,6 +1262,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/lessons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Lessons */
+        get: operations["list_lessons_api_lessons_get"];
+        put?: never;
+        /** Add Lesson */
+        post: operations["add_lesson_api_lessons_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lessons/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lessons Summary */
+        get: operations["lessons_summary_api_lessons_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lessons/{lesson_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Lesson */
+        get: operations["get_lesson_api_lessons__lesson_id__get"];
+        put?: never;
+        /** Set Lesson */
+        post: operations["set_lesson_api_lessons__lesson_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/lessons/{lesson_id}/sighting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Sighting */
+        post: operations["add_sighting_api_lessons__lesson_id__sighting_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{slug}/events": {
         parameters: {
             query?: never;
@@ -1303,6 +1419,12 @@ export interface components {
              * @default false
              */
             notes_tracked: boolean;
+            /** Report Seen */
+            report_seen?: string | null;
+            /** Plan */
+            plan?: components["schemas"]["PlannedRender"][];
+            /** Drafts Since */
+            drafts_since?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -1319,6 +1441,8 @@ export interface components {
             seen?: string | null;
             /** Idle S */
             idle_s?: number | null;
+            /** Listening S */
+            listening_s?: number | null;
         };
         /**
          * Bin
@@ -1390,6 +1514,8 @@ export interface components {
             updated: string;
             /** Unseen */
             unseen?: string[];
+            /** Refmod */
+            refmod?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -1458,8 +1584,10 @@ export interface components {
             updated: string;
             /** Unseen */
             unseen?: string[];
+            /** Refmod */
+            refmod?: string | null;
             /** Media Types */
-            media_types?: ("image" | "video" | "audio")[];
+            media_types?: ("image" | "video" | "audio" | "refmod")[];
             /**
              * Take Count
              * @default 0
@@ -1495,6 +1623,17 @@ export interface components {
              * @default []
              */
             active_jobs: components["schemas"]["JobOut"][];
+            refmod?: components["schemas"]["Media"] | null;
+            /**
+             * Refmod Stale
+             * @default false
+             */
+            refmod_stale: boolean;
+            /**
+             * Refmod Possible
+             * @default false
+             */
+            refmod_possible: boolean;
         };
         /** BinRef */
         BinRef: {
@@ -1549,6 +1688,11 @@ export interface components {
             image_slots: number;
             /** Video Slots */
             video_slots: number;
+            /**
+             * Refmod Slots
+             * @default 0
+             */
+            refmod_slots: number;
             /** Supports Start Frame */
             supports_start_frame: boolean;
             /** Supports End Frame */
@@ -1559,6 +1703,8 @@ export interface components {
             slot_node_ids: string[];
             /** Video Slot Node Ids */
             video_slot_node_ids: string[];
+            /** Refmod Slot Node Ids */
+            refmod_slot_node_ids?: string[];
             /**
              * Supports Draft
              * @default false
@@ -1574,7 +1720,7 @@ export interface components {
              * @default image
              * @enum {string}
              */
-            kind: "image" | "video";
+            kind: "image" | "video" | "refmod";
             /** Error */
             error?: string | null;
         };
@@ -1695,6 +1841,17 @@ export interface components {
             /** Project Version */
             project_version: number;
         };
+        /** ComfyRestartOut */
+        ComfyRestartOut: {
+            /** Script */
+            script: string;
+            /** Requeued */
+            requeued: string[];
+            /** Started */
+            started: string;
+            /** Log */
+            log: string;
+        };
         /**
          * ComfyRun
          * @description One run in ComfyUI's history that the user started from the ComfyUI frontend (THM's own
@@ -1781,6 +1938,14 @@ export interface components {
             post?: string | null;
             /** Mode */
             mode?: string | null;
+            /** Rules */
+            rules?: string | null;
+            /** Pending Cards */
+            pending_cards?: number | null;
+            /** Qc Owed */
+            qc_owed?: {
+                [key: string]: unknown;
+            }[];
         };
         /**
          * ConnectStatusOut
@@ -2064,7 +2229,7 @@ export interface components {
              * @default image
              * @enum {string}
              */
-            kind: "image" | "video";
+            kind: "image" | "video" | "refmod";
             /** Ts */
             ts: string;
             /** Workflow */
@@ -2164,6 +2329,14 @@ export interface components {
             cursor: number;
             /** Mode */
             mode?: string | null;
+            /** Rules */
+            rules?: string | null;
+            /** Pending Cards */
+            pending_cards?: number | null;
+            /** Qc Owed */
+            qc_owed?: {
+                [key: string]: unknown;
+            }[];
         };
         /**
          * InterruptedOut
@@ -2232,6 +2405,12 @@ export interface components {
             /** Bin */
             bin: string;
             /**
+             * Kind
+             * @default image
+             * @enum {string}
+             */
+            kind: "image" | "video" | "refmod";
+            /**
              * Status
              * @enum {string}
              */
@@ -2253,6 +2432,8 @@ export interface components {
             finished?: string | null;
             /** Exec Seconds */
             exec_seconds?: number | null;
+            /** Estimate S */
+            estimate_s?: number | null;
             /** Phase */
             phase?: string | null;
             /** Step */
@@ -2276,13 +2457,11 @@ export interface components {
             queued_by?: ("user" | "agent") | null;
             /**
              * Stalled
-             * @description running, but its progress has not moved for a while: ComfyUI may be hung. The feed got an alert line when it tripped; the bar says STALLED while it lasts
              * @default false
              */
             stalled: boolean;
             /**
              * Retried
-             * @description queued again after ComfyUI (or the machine, or this server) lost it; once only
              * @default false
              */
             retried: boolean;
@@ -2318,6 +2497,280 @@ export interface components {
              * @default false
              */
             muted: boolean;
+        };
+        /** Lesson */
+        Lesson: {
+            /** Id */
+            id: string;
+            /**
+             * Ts
+             * @default
+             */
+            ts: string;
+            /**
+             * Updated
+             * @default
+             */
+            updated: string;
+            /**
+             * By
+             * @default agent
+             */
+            by: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Workflow
+             * @default
+             */
+            workflow: string;
+            /** Axis */
+            axis: string;
+            /**
+             * Rung
+             * @default any
+             */
+            rung: string;
+            /** Observation */
+            observation: string;
+            /** Rule */
+            rule: string;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Status
+             * @default candidate
+             * @enum {string}
+             */
+            status: "candidate" | "proven" | "promoted" | "retired";
+            /** Sightings */
+            sightings?: components["schemas"]["Sighting"][];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /** LessonIn */
+        LessonIn: {
+            /** Axis */
+            axis: string;
+            /** Observation */
+            observation: string;
+            /** Rule */
+            rule: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Workflow
+             * @default
+             */
+            workflow: string;
+            /**
+             * Rung
+             * @default any
+             */
+            rung: string;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Project
+             * @default
+             */
+            project: string;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: string[];
+        };
+        /**
+         * LessonOut
+         * @description A lesson as written, with ``review_due`` on the answer to a write: when it is true the
+         *     agent tells the user once (the server will not say it again until more are waiting).
+         */
+        LessonOut: {
+            /** Id */
+            id: string;
+            /**
+             * Ts
+             * @default
+             */
+            ts: string;
+            /**
+             * Updated
+             * @default
+             */
+            updated: string;
+            /**
+             * By
+             * @default agent
+             */
+            by: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Workflow
+             * @default
+             */
+            workflow: string;
+            /** Axis */
+            axis: string;
+            /**
+             * Rung
+             * @default any
+             */
+            rung: string;
+            /** Observation */
+            observation: string;
+            /** Rule */
+            rule: string;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Status
+             * @default candidate
+             * @enum {string}
+             */
+            status: "candidate" | "proven" | "promoted" | "retired";
+            /** Sightings */
+            sightings?: components["schemas"]["Sighting"][];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Review Due
+             * @default false
+             */
+            review_due: boolean;
+        };
+        /** LessonSetIn */
+        LessonSetIn: {
+            /** Status */
+            status?: string | null;
+            /** Target */
+            target?: string | null;
+            /** Rule */
+            rule?: string | null;
+            /** Axis */
+            axis?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Note */
+            note?: string | null;
+        };
+        /** LessonSummary */
+        LessonSummary: {
+            /**
+             * Candidate
+             * @default 0
+             */
+            candidate: number;
+            /**
+             * Proven
+             * @default 0
+             */
+            proven: number;
+            /**
+             * Promoted
+             * @default 0
+             */
+            promoted: number;
+            /**
+             * Retired
+             * @default 0
+             */
+            retired: number;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Review Due
+             * @default false
+             */
+            review_due: boolean;
+            /**
+             * Axes
+             * @default [
+             *       "size",
+             *       "angle",
+             *       "headroom",
+             *       "lead_room",
+             *       "screen_direction",
+             *       "eyeline",
+             *       "movement",
+             *       "count",
+             *       "performance",
+             *       "identity",
+             *       "continuity",
+             *       "motion",
+             *       "look",
+             *       "text",
+             *       "audio",
+             *       "prompt",
+             *       "workflow",
+             *       "process"
+             *     ]
+             */
+            axes: string[];
+            /**
+             * Rungs
+             * @default [
+             *       "draft",
+             *       "hold",
+             *       "full",
+             *       "any"
+             *     ]
+             */
+            rungs: string[];
+            /**
+             * Statuses
+             * @default [
+             *       "candidate",
+             *       "proven",
+             *       "promoted",
+             *       "retired"
+             *     ]
+             */
+            statuses: string[];
+            /**
+             * Models
+             * @default [
+             *       "minimax-h3",
+             *       "seedance-2.5",
+             *       "seedance-1.5",
+             *       "kling",
+             *       "ltx-2.5",
+             *       "wan-2.2",
+             *       "klein",
+             *       "krea-2",
+             *       "moss",
+             *       "sdxl"
+             *     ]
+             */
+            models: string[];
         };
         /**
          * Lora
@@ -2357,7 +2810,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "image" | "video" | "audio";
+            type: "image" | "video" | "audio" | "refmod";
             /** Path */
             path: string;
             /** Sha256 */
@@ -2385,6 +2838,10 @@ export interface components {
             qc?: components["schemas"]["QcMark"] | null;
             /** Take */
             take?: number | null;
+            /** Tokens */
+            tokens?: number | null;
+            /** Sources */
+            sources?: string[] | null;
         } & {
             [key: string]: unknown;
         };
@@ -2439,7 +2896,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "user" | "agent" | "system" | "change" | "decision" | "blocker";
+            kind: "user" | "agent" | "system" | "change" | "decision" | "blocker" | "report";
             /**
              * Text
              * @default
@@ -2490,6 +2947,11 @@ export interface components {
             sequence_name: string;
             /** Position */
             position?: number | null;
+            /**
+             * Hint
+             * @default
+             */
+            hint: string;
         } & {
             [key: string]: unknown;
         };
@@ -2512,7 +2974,7 @@ export interface components {
              * @default image
              * @enum {string}
              */
-            type: "image" | "video" | "audio";
+            type: "image" | "video" | "audio" | "refmod";
         } & {
             [key: string]: unknown;
         };
@@ -2540,6 +3002,22 @@ export interface components {
         NotesOut: {
             /** Notes */
             notes: components["schemas"]["Message"][];
+        };
+        /**
+         * PlannedRender
+         * @description A render the agent means to send but has not queued (it sends them one at a time, to see
+         *     each before the next). Estimated like a queued one from the bin as it stands and these
+         *     settings, so the bar's time-to-done covers the whole run, not just what ComfyUI holds.
+         */
+        PlannedRender: {
+            /** Bin */
+            bin: string;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /**
          * PostOut
@@ -2706,6 +3184,7 @@ export interface components {
              */
             agent_gone: boolean;
             blocker?: components["schemas"]["Message"] | null;
+            report?: components["schemas"]["Message"] | null;
             /**
              * Pending Changes
              * @default 0
@@ -2722,6 +3201,31 @@ export interface components {
              */
             generating: number;
             generating_job?: components["schemas"]["JobOut"] | null;
+            /**
+             * Generating Estimate S
+             * @default 0
+             */
+            generating_estimate_s: number;
+            /**
+             * Generating Unestimated
+             * @default 0
+             */
+            generating_unestimated: number;
+            /**
+             * Planned
+             * @default 0
+             */
+            planned: number;
+            /**
+             * Planned Estimate S
+             * @default 0
+             */
+            planned_estimate_s: number;
+            /**
+             * Planned Unestimated
+             * @default 0
+             */
+            planned_unestimated: number;
             /**
              * Held
              * @default 0
@@ -2841,6 +3345,7 @@ export interface components {
             /** Version */
             version: number;
             blocker?: components["schemas"]["Message"] | null;
+            report?: components["schemas"]["Message"] | null;
             /**
              * Session Changes
              * @default 0
@@ -3402,9 +3907,50 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "image" | "video" | "audio";
+            type: "image" | "video" | "audio" | "refmod";
             /** Label */
             label: string;
+        };
+        /**
+         * Sighting
+         * @description One time the lesson showed up: where, and the takes that show it.
+         */
+        Sighting: {
+            /**
+             * Ts
+             * @default
+             */
+            ts: string;
+            /**
+             * Project
+             * @default
+             */
+            project: string;
+            /** Evidence */
+            evidence?: string[];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /** SightingIn */
+        SightingIn: {
+            /**
+             * Project
+             * @default
+             */
+            project: string;
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: string[];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /**
          * SoundLayer
@@ -3460,7 +4006,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "image" | "video" | "audio";
+            type: "image" | "video" | "audio" | "refmod";
         };
         /** UploadOut */
         UploadOut: {
@@ -3538,6 +4084,8 @@ export interface components {
             untag: string[];
             /** System Prompt */
             system_prompt?: string | null;
+            /** Model */
+            model?: string | null;
             /**
              * Keep Builtin Enhancer
              * @default false
@@ -3629,20 +4177,31 @@ export interface components {
              * @default false
              */
             has_ui: boolean;
+            /** Model */
+            model?: string | null;
         };
         /** WorkflowInfo */
         WorkflowInfo: {
             /** Name */
             name: string;
+            /** Model */
+            model?: string | null;
+            /** Model Label */
+            model_label?: string | null;
             /**
              * Kind
              * @enum {string}
              */
-            kind: "image" | "video";
+            kind: "image" | "video" | "refmod";
             /** Image Slots */
             image_slots: number;
             /** Video Slots */
             video_slots: number;
+            /**
+             * Refmod Slots
+             * @default 0
+             */
+            refmod_slots: number;
             /** Supports Start Frame */
             supports_start_frame: boolean;
             /** Supports End Frame */
@@ -3674,6 +4233,14 @@ export interface components {
             guide?: string | null;
             /** Guide Source */
             guide_source?: ("workflow" | "default") | null;
+        };
+        /**
+         * WorkflowModelIn
+         * @description Say which model a workflow drives (``null`` forgets the override and reads the graph again).
+         */
+        WorkflowModelIn: {
+            /** Model */
+            model?: string | null;
         };
     };
     responses: never;
@@ -4071,7 +4638,7 @@ export interface operations {
         parameters: {
             query?: {
                 bin?: string | null;
-                type?: ("image" | "video" | "audio") | null;
+                type?: ("image" | "video" | "audio" | "refmod") | null;
                 cursor?: string | null;
                 limit?: number;
             };
@@ -4776,6 +5343,41 @@ export interface operations {
             };
         };
     };
+    post_workflow_model_api_workflows__name__model_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowModelIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_workflow_api_workflows__name__get: {
         parameters: {
             query?: never;
@@ -4918,6 +5520,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restart_comfy_api_comfy_restart_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComfyRestartOut"];
                 };
             };
         };
@@ -5809,6 +6431,196 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EnhanceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_lessons_api_lessons_get: {
+        parameters: {
+            query?: {
+                model?: string | null;
+                status?: string | null;
+                axis?: string | null;
+                target?: string | null;
+                project?: string | null;
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lesson"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_lesson_api_lessons_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LessonIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lessons_summary_api_lessons_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonSummary"];
+                };
+            };
+        };
+    };
+    get_lesson_api_lessons__lesson_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lesson"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_lesson_api_lessons__lesson_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LessonSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lesson"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_sighting_api_lessons__lesson_id__sighting_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                lesson_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SightingIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"];
                 };
             };
             /** @description Validation Error */

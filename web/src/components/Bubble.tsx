@@ -5,6 +5,7 @@ import type { FeedEntry } from "../api/types";
 import { useMediaViewer } from "../layout/useMediaViewer";
 import { MediaThumb } from "./MediaThumb";
 import { MessageFiles } from "./MessageFiles";
+import { ReportCard } from "./ReportCard";
 
 const BOUNDARIES = new Set(["start_session", "connect_session", "end_session"]);
 
@@ -30,7 +31,7 @@ export function FeedDivider({ entry }: { entry: FeedEntry }) {
   );
 }
 
-/** One feed line that is not a change card: user, agent, blocker, system, or decision.
+/** One feed line that is not a change card: user, agent, blocker, report, system, or decision.
  * Memoized: a feed refetch keeps the identity of entries that did not change, so only the
  * lines that moved render again. */
 export const Bubble = memo(BubbleLine);
@@ -115,6 +116,8 @@ function BubbleLine({ slug, entry }: { slug: string; entry: FeedEntry }) {
           {files}
         </div>
       );
+    case "report":
+      return <ReportCard slug={slug} entry={entry} attachments={attachments} files={files} />;
     case "decision": {
       const what = entry.change?.description ?? "a change";
       const verb = m.status === "pending" || m.status === "proposed" ? "reopened" : (m.status ?? "decided");

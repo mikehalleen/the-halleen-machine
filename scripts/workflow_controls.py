@@ -91,6 +91,8 @@ SLOWMO_PRIMER = "slowmo_primer"
 PARTNER_NODE = "partner_node"
 VIDEO_REFERENCE = "video_reference"
 IS_DRAFT = "is_draft"
+REFMODS = "refmods"  # the MiniMax H3 RefMod loader: up to eight mod_N slots THM fills by name
+REFMOD_CREATE = "refmod_create"  # the RefMod extractor on a builder graph: THM names and saves
 
 SAMPLER_CHAIN_CLASSES = frozenset({"KSampler", "KSamplerAdvanced"})
 LATENT_UPSTREAM_KEYS = ("latent_image", "latent", "samples")
@@ -128,6 +130,8 @@ CONTROL_TAGS: dict[str, list[str]] = {
     PARTNER_NODE: ["THM-PartnerNode"],
     VIDEO_REFERENCE: ["THM-VideoReference", "THM-ReferenceVideo"],  # same: accepted, not documented
     IS_DRAFT: ["THM-IsDraft"],
+    REFMODS: ["THM-RefMods"],
+    REFMOD_CREATE: ["THM-RefModCreate"],
 }
 
 _DEPRECATED_REFERENCE_TAG_PREFIXES = (
@@ -497,7 +501,8 @@ def _warn_deprecated_reference_tags(workflow: dict[str, Any]) -> None:
                 warned.add(title)
                 break
 
-MAX_IMAGE_REFERENCE_SLOTS = 4
+MAX_IMAGE_REFERENCE_SLOTS = 4  # the 1.x Custom editor's fixed slot UI
+MAX_IMAGE_REFERENCE_SLOTS_THM = 9  # THM: MiniMax H3 takes nine images, a RefMod builder eight
 
 ReferenceSemantic = Literal["pose", "character", "location", "style", "unset"]
 
@@ -665,8 +670,10 @@ def _sort_image_reference_slots(slots: list[ImageReferenceSlot]) -> list[ImageRe
     return sorted(slots, key=_key)
 
 
-def discover_image_reference_slots(workflow: dict[str, Any]) -> list[ImageReferenceSlot]:
-    """Discover up to four bare ``THM-ImageReference`` LoadImage slots in wiring order."""
+def discover_image_reference_slots(workflow: dict[str, Any], max_slots: int = MAX_IMAGE_REFERENCE_SLOTS) -> list[ImageReferenceSlot]:
+    """Discover bare ``THM-ImageReference`` LoadImage slots in wiring order, the first
+    ``max_slots`` of them: four for the 1.x Custom editor (its fixed slot UI), ``MAX_IMAGE_REFERENCE_SLOTS_THM``
+    for THM, whose graphs (MiniMax H3 at nine, a RefMod builder at eight) go past four."""
     _warn_deprecated_reference_tags(workflow)
     seen: set[str] = set()
     raw: list[ImageReferenceSlot] = []
@@ -698,7 +705,7 @@ def discover_image_reference_slots(workflow: dict[str, Any]) -> list[ImageRefere
         )
 
     ordered = _sort_image_reference_slots(raw)
-    capped = ordered[:MAX_IMAGE_REFERENCE_SLOTS]
+    capped = ordered[:max_slots]
     return _assign_binding_keys(capped)
 
 
@@ -793,6 +800,134 @@ def inject_video_reference_slot_paths(
             _write_video_input_on_control_node(control_node, path)
             count += 1
             break
+    return count
+
+
+# -- RefMods (MiniMax H3) ---------------------------------------------------------
+
+# the loader's empty slot value (the pack also takes None and ""; this one reads in the graph)
+REFMOD_NONE = "(none)"
+REFMOD_SLOT_RE = re.compile(r"^mod_(\d+)$")
+REFMOD_MAX_SLOTS = 8
+# the node that appends the loaded RefMods to the conditioning; output 0 is the conditioning
+REFMOD_APPLY_CLASSES = ("MiniMaxH3RefModApply",)
+REFMOD_NAME_KEYS = ("name", "mod_name", "filename")
+REFMOD_SUBFOLDER_KEYS = ("subfolder", "sub_folder", "folder")
+
+
+@dataclass(frozen=True)
+class RefmodSlot:
+    """One ``mod_N`` input on a ``THM-RefMods`` loader. ``binding_key`` (``<node_id>.mod_N``) is
+    the key into ``paths_by_slot``, whose value for a RefMod is the loader name
+    (``thm/<project>/<bin>``), not a file path: the loader resolves names against its roots."""
+
+    node_id: str
+    key: str
+    ordinal: int
+    binding_key: str
+
+
+def _refmod_loader_keys(node: dict[str, Any]) -> list[str]:
+    """The ``mod_N`` inputs the saved graph carries, in N order; a loader saved with none (the
+    compact loader hides unrevealed slots) is taken to have the pack's eight."""
+    inputs = node.get("inputs") or {}
+    found = sorted(((int(m.group(1)), k) for k in inputs for m in [REFMOD_SLOT_RE.match(str(k))] if m), key=lambda t: t[0])
+    if found:
+        return [k for _, k in found]
+    return [f"mod_{n}" for n in range(1, REFMOD_MAX_SLOTS + 1)]
+
+
+def discover_refmod_slots(workflow: dict[str, Any]) -> list[RefmodSlot]:
+    """Every RefMod slot on every ``THM-RefMods`` loader, loaders by node id, slots by N."""
+    loaders = sorted(find_tagged_control_nodes(workflow, REFMODS), key=lambda cn: _node_id_sort_key(cn.node_id))
+    out: list[RefmodSlot] = []
+    for cn in loaders:
+        for key in _refmod_loader_keys(cn.node):
+            n = int(REFMOD_SLOT_RE.match(key).group(1))  # type: ignore[union-attr]
+            out.append(RefmodSlot(node_id=cn.node_id, key=key, ordinal=n, binding_key=f"{cn.node_id}.{key}"))
+    return out
+
+
+def _write_refmod_slot(node: dict[str, Any], key: str, name: str) -> None:
+    inputs = node.setdefault("inputs", {})
+    inputs[key] = name or REFMOD_NONE
+    n = REFMOD_SLOT_RE.match(key).group(1)  # type: ignore[union-attr]
+    strength = f"strength_{n}"
+    if strength in inputs and not isinstance(inputs[strength], list):
+        inputs[strength] = 1.0
+
+
+def clear_refmod_slots(workflow: dict[str, Any], slots: list[RefmodSlot] | None = None) -> int:
+    """Every slot to ``(none)`` at full strength: a template's parked names never ride a render."""
+    count = 0
+    for slot in slots if slots is not None else discover_refmod_slots(workflow):
+        node = workflow.get(slot.node_id)
+        if isinstance(node, dict):
+            _write_refmod_slot(node, slot.key, REFMOD_NONE)
+            count += 1
+    return count
+
+
+def inject_refmod_slot_names(workflow: dict[str, Any], slots: list[RefmodSlot], paths_by_slot: dict[str, str]) -> int:
+    """Write ``paths_by_slot[slot.binding_key]`` (a loader name) onto each slot; returns how many
+    slots got a name."""
+    filled = 0
+    for slot in slots:
+        name = str(paths_by_slot.get(slot.binding_key) or "").strip()
+        node = workflow.get(slot.node_id)
+        if not isinstance(node, dict):
+            continue
+        _write_refmod_slot(node, slot.key, name or REFMOD_NONE)
+        if name:
+            filled += 1
+            _console_print(f"[REFMOD] {slot.binding_key} = {name}")
+    return filled
+
+
+def bypass_empty_refmod_apply(workflow: dict[str, Any]) -> int:
+    """With no RefMod named, take the Apply node out of the conditioning line and drop the loader,
+    so the render is the plain graph and runs even where the RefMod pack is not installed.
+    Returns how many Apply nodes were bypassed."""
+    loaders = {cn.node_id for cn in find_tagged_control_nodes(workflow, REFMODS)}
+    if not loaders:
+        return 0
+    bypassed = 0
+    for node_id, node in list(workflow.items()):
+        if not isinstance(node, dict) or node_class(node) not in REFMOD_APPLY_CLASSES:
+            continue
+        inputs = node.get("inputs") or {}
+        mods = inputs.get("mods")
+        feeds_from_loader = isinstance(mods, list) and len(mods) == 2 and str(mods[0]) in loaders
+        if not feeds_from_loader:
+            continue
+        if bypass_passthrough_node(workflow, str(node_id), ("conditioning",)):
+            bypassed += 1
+            _console_print(f"[REFMOD] no RefMod bound: bypassed Apply {node_id}")
+    # the loader is the only node the bypass orphans (its Apply is gone, it has no inputs of its
+    # own), so it goes by name; nothing else in the graph is touched
+    for loader_id in loaders:
+        if loader_id in workflow and not _input_consumers(workflow, loader_id):
+            del workflow[loader_id]
+    return bypassed
+
+
+def has_refmod_create(workflow: dict[str, Any]) -> bool:
+    return bool(find_tagged_control_nodes(workflow, REFMOD_CREATE))
+
+
+def set_refmod_create(workflow: dict[str, Any], name: str, subfolder: str = "") -> int:
+    """Name the RefMod a builder graph saves (``THM-RefModCreate``): its ``name``, ``subfolder``
+    and ``save`` inputs, on whichever keys the node carries. Returns how many nodes were set."""
+    count = 0
+    for cn in find_tagged_control_nodes(workflow, REFMOD_CREATE):
+        inputs = cn.node.setdefault("inputs", {})
+        name_key = next((k for k in REFMOD_NAME_KEYS if k in inputs), REFMOD_NAME_KEYS[0])
+        inputs[name_key] = name
+        sub_key = next((k for k in REFMOD_SUBFOLDER_KEYS if k in inputs), REFMOD_SUBFOLDER_KEYS[0])
+        inputs[sub_key] = subfolder or ""
+        inputs["save"] = True
+        count += 1
+        _console_print(f"[REFMOD] create {cn.node_id}: {subfolder + '/' if subfolder else ''}{name}")
     return count
 
 

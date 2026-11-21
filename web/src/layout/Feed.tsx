@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { errorText, useDecide, type DecisionAction } from "../api/client";
+import { noteSending, noteSent } from "./handedNote";
 import type { CommandResultOut, FeedEntry, ShotDecision } from "../api/types";
 import { Bubble, FeedDivider, isSessionBoundary } from "../components/Bubble";
 import { ChangeCard } from "../components/ChangeCard";
@@ -14,6 +15,30 @@ interface Props {
   entries: FeedEntry[];
   /** A session is waiting or live: the hint about approving applies. */
   active?: boolean;
+}
+
+/**
+ * After a card is answered (approved, closed, or replied to), the keyboard moves on to the next
+ * card still asking: the open card below the one just answered, else the nearest above it. Waits out the refetch that re-enables the buttons
+ * (they are disabled while a decision is in flight), giving up after a couple of seconds.
+ */
+function focusNextApprove(doneId: string, tries = 12) {
+  const done = document.getElementById(`change-${doneId}`);
+  const feed = done?.closest(".agent-feed");
+  if (!done || !feed) return;
+  const at = done.getBoundingClientRect().top;
+  const buttons = [...feed.querySelectorAll<HTMLButtonElement>(".change-card .btn-approve.is-yes")].filter((b) => !done.contains(b) && b.offsetParent !== null);
+  if (buttons.some((b) => b.disabled) && tries > 0) {
+    setTimeout(() => focusNextApprove(doneId, tries - 1), 150);
+    return;
+  }
+  const ready = buttons.filter((b) => !b.disabled).map((b) => ({ b, top: b.getBoundingClientRect().top }));
+  const below = ready.filter((x) => x.top > at).sort((x, y) => x.top - y.top);
+  const above = ready.filter((x) => x.top <= at).sort((x, y) => y.top - x.top);
+  const next = below[0]?.b ?? above[0]?.b;
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  next.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
 /** Prototype toast strings for decisions, with the two design-only outcomes added. */
@@ -179,11 +204,15 @@ export function Feed({ slug, entries, active }: Props) {
   // stable callbacks: the cards are memoized, and a fresh closure per render would undo that
   const { mutate } = decide;
   const onDecide = useCallback(
-    (id: string, action: DecisionAction, note: string, items?: ShotDecision[], hold?: boolean, files?: string[]) =>
+    (id: string, action: DecisionAction, note: string, items?: ShotDecision[], hold?: boolean, files?: string[]) => {
+      // a note on a card goes to the agent like the composer's: the activity row says so at once
+      const saying = action === "reply" || (action !== "close" && (!!note.trim() || !!files?.length));
+      if (saying) noteSending(slug);
       mutate(
         { id, action, note, items, hold, files },
         {
           onSuccess: (result) => {
+            if (saying) noteSent(slug, true);
             const n = result.generations?.length ?? 0;
             const batch =
               result.change?.decision?.status === "closed"
@@ -196,11 +225,16 @@ export function Feed({ slug, entries, active }: Props) {
                     ? "bin made — the agent rewrites the prompt before it generates"
                     : `generating — ${n} generation${n === 1 ? "" : "s"} queued`;
             toast(items ? batch : decisionToast(action, note || (files?.length ? "files" : ""), result));
+            if (action !== "reopen") focusNextApprove(id); // answered: on to the next card still asking
           },
-          onError: (e) => toast(errorText(e)),
+          onError: (e) => {
+            if (saying) noteSent(slug, false);
+            toast(errorText(e));
+          },
         },
-      ),
-    [mutate, toast],
+      );
+    },
+    [mutate, toast, slug],
   );
   // pushes the bin on top of the session entry, so back returns to the open session
   const onEdit = useCallback(
@@ -292,6 +326,7 @@ export function Feed({ slug, entries, active }: Props) {
         onEdit={onEdit}
         onEditSettings={onEditSettings}
         busy={decide.isPending}
+        qcWatch={!!active}
       />
     ) : (
       <Bubble key={g.entry.message.id} slug={slug} entry={g.entry} />

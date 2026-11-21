@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 Transport = Callable[[str, str, "bytes | None", dict[str, str]], tuple[int, bytes, dict[str, str]]]
 
@@ -41,13 +41,14 @@ HEADER_PROPOSE = "x-thm-propose"
 # when the user has switched mode since, so a plan never runs on in a mode it was not made for
 HEADER_MODE = "x-thm-mode"
 HEADER_DOING = "x-thm-agent-doing"  # what the agent is doing, shown in the app's strip while it works
+HEADER_LISTENER = "x-thm-listener"  # on every poll of a stream / watch: something is listening for notes
 ALERT_PREFIX = "alert: "  # the server's own system lines (thm_server.jobs.ALERT_PREFIX): a stall, an outage, a restart
 LIVE_SESSION = ("waiting", "live")
 TERMINAL_GENERATION = ("done", "failed", "cancelled")
 
 # The same token the server scans for (thm_core/slug.py TOKEN_RE), copied rather than imported:
 # this client runs on machines with no thm_core. tests/test_thm_client.py asserts they match.
-TOKEN_RE = re.compile(r"(?<![A-Za-z0-9\-@])@([a-z0-9][a-z0-9-]*)\.([a-z][a-z0-9]{0,4})(?:\.(\d+))?(?![A-Za-z0-9\-])")
+TOKEN_RE = re.compile(r"(?<![A-Za-z0-9\-@])@([a-z0-9][a-z0-9-]*)\.([a-z][a-z0-9]{0,5})(?:\.(\d+))?(?![A-Za-z0-9\-])")
 
 # What the runners read out of ``generate --params``, by kind (scripts/run_images.py and
 # scripts/run_video.py). Anything else is accepted by the server, stored on the generation,
@@ -112,6 +113,19 @@ def urllib_transport(method: str, url: str, body: bytes | None, headers: dict[st
         return int(exc.code), exc.read(), {k.lower(): v for k, v in exc.headers.items()}
 
 
+# the modes as the panel names them (mirrors thm_core.commands.MODE_LABELS; a test keeps them equal):
+# the agent repeats what it reads, so every line it is shown uses the user's names
+MODE_LABELS = {"plan": "plan", "manual": "manual", "image_review": "media cards", "video_review": "video cards", "auto": "full auto"}
+
+
+def mode_label(token: str | None) -> str:
+    """``image_review+drafts`` as the panel says it: ``media cards, draft mode``."""
+    if not token:
+        return "-"
+    mode, _, drafts = token.partition("+")
+    return MODE_LABELS.get(mode, mode) + (", draft mode" if drafts else "")
+
+
 class ThmClient:
     def __init__(
         self,
@@ -131,6 +145,11 @@ class ThmClient:
         self.cursor = cursor
         # the session mode last read from a command answer or the inbox (``auto``, ``manual+drafts``)
         self.mode = mode
+        # true while this client is a wait (stream / watch): its polls tell the server something is listening
+        self.listening = False
+        self.rules: str | None = None  # the server's one-line rules for that mode, from the last answer
+        self.pending_cards: int | None = None  # cards the user still owes a verdict on, from the last answer
+        self.qc_owed: list[dict] = []  # takes on open cards the agent has not judged, from the last answer
         self.transport = transport or urllib_transport
         # every request is a heartbeat the app shows the user; this names it ("reading your messages")
         self.doing = doing
@@ -149,6 +168,8 @@ class ThmClient:
             h[HEADER_CURSOR] = str(int(cursor))
         if self.mode:
             h[HEADER_MODE] = self.mode
+        if self.listening:
+            h[HEADER_LISTENER] = "1"
         if propose:
             h[HEADER_PROPOSE] = "1"
         return h
@@ -233,6 +254,7 @@ class ThmClient:
         self, name: str, *, run: str | None = None, png: bytes | None = None, kind: str | None = None,
         tags: dict[str, str] | None = None, untag: list[str] | None = None, system_prompt: str | None = None,
         keep_builtin_enhancer: bool = False, lora_marker: bool = True, dry_run: bool = False, replace: bool = False,
+        model: str | None = None,
     ) -> dict:
         """Tag and save a workflow the user ran in ComfyUI: the API graph THM renders with, and a
         tagged UI copy in samples/workflows_openincomfy for the user to open. Returns the report."""
@@ -246,7 +268,39 @@ class ThmClient:
             body["kind"] = kind
         if system_prompt:
             body["system_prompt"] = system_prompt
+        if model:
+            body["model"] = model
         return self.post("/api/workflows/import", body)
+
+    def set_workflow_model(self, name: str, model: str | None) -> dict:
+        """Say which model a workflow drives when its graph does not show it (None: read the graph again)."""
+        return self.post(f"/api/workflows/{_q(name)}/model", {"model": model})
+
+    # -- lessons: what a take taught, kept server-wide so the next project starts with it --
+
+    def lessons(self, *, model: str | None = None, status: str | None = None, axis: str | None = None, target: str | None = None, project: str | None = None, q: str | None = None) -> list[dict]:
+        return self.get("/api/lessons", {"model": model, "status": status, "axis": axis, "target": target, "project": project, "q": q})
+
+    def lesson(self, lesson_id: str) -> dict:
+        return self.get(f"/api/lessons/{_q(lesson_id)}")
+
+    def lessons_summary(self) -> dict:
+        return self.get("/api/lessons/summary")
+
+    def add_lesson(
+        self, *, axis: str, observation: str, rule: str, model: str = "", workflow: str = "", rung: str = "any",
+        target: str = "", project: str = "", evidence: list[str] | None = None,
+    ) -> dict:
+        return self.post("/api/lessons", {
+            "axis": axis, "observation": observation, "rule": rule, "model": model, "workflow": workflow, "rung": rung,
+            "target": target, "project": project, "evidence": list(evidence or []),
+        })
+
+    def sight_lesson(self, lesson_id: str, *, project: str = "", evidence: list[str] | None = None, note: str = "") -> dict:
+        return self.post(f"/api/lessons/{_q(lesson_id)}/sighting", {"project": project, "evidence": list(evidence or []), "note": note})
+
+    def set_lesson(self, lesson_id: str, **fields) -> dict:
+        return self.post(f"/api/lessons/{_q(lesson_id)}", {k: v for k, v in fields.items() if v is not None})
 
     def loras(self) -> list[dict]:
         """Every LoRA file ComfyUI can load: name (exactly as a bin's loras field wants it), size."""
@@ -490,7 +544,7 @@ class ThmClient:
         for p in self.projects():
             sess = p.get("agent_session") or {}
             out.append({
-                "slug": p["slug"], "name": p.get("name", ""), "status": sess.get("status") or "none", "mode": sess.get("mode"),
+                "slug": p["slug"], "name": p.get("name", ""), "status": sess.get("status") or "none", "mode": sess.get("mode"), "drafts": bool(sess.get("drafts")),
                 "harness": sess.get("harness"), "session": sess.get("id"), "blocker": (p.get("blocker") or {}).get("text"),
                 "pending_changes": int(p.get("pending_changes") or 0),
                 # live with nobody heard on it: the harness closed without end; connect to it
@@ -551,11 +605,14 @@ class ThmClient:
         self.mode = out.get("mode") or self.mode
         return out
 
-    def answer_notes(self, slug: str, notes: list[str], did: str) -> dict:
+    def answer_notes(self, slug: str, notes: list[str], did: str, verdict: str | None = None) -> dict:
         """Close notes with what was done about them, in a few words the user reads on the note.
         Sends the inbox cursor: a note that landed since refuses the answer with ``inbox_behind``
         (a note is never closed unread, and never closed after a post that was itself refused)."""
-        return self.command(slug, "answer_notes", {"notes": list(notes), "did": did}, cursor=self.cursor)
+        payload: dict[str, Any] = {"notes": list(notes), "did": did}
+        if verdict:
+            payload["verdict"] = verdict
+        return self.command(slug, "answer_notes", payload, cursor=self.cursor)
 
     def withdraw(self, slug: str, change_id: str, why: str = "") -> dict:
         """Take back one of this session's own waiting cards; it closes with the reason on it."""
@@ -609,7 +666,7 @@ class ThmClient:
         # lines that wake the agent like a note; reading the inbox moves past them
         woke = [m for m in messages if m.get("kind") in kinds or (m.get("kind") == "system" and str(m.get("text") or "").startswith(ALERT_PREFIX))]
         if mode and now_mode and now_mode != mode:
-            woke.append({"kind": "mode", "mode": now_mode, "text": f"MODE CHANGED: the session mode is now {now_mode} (you last saw {mode}): re-plan before your next step"})
+            woke.append({"kind": "mode", "mode": now_mode, "text": f"MODE CHANGED: the session mode is now {mode_label(now_mode)} (you last saw {mode_label(mode)}): re-plan before your next step"})
         if jobs:
             for j in self.jobs(slug):
                 if j.get("job") in jobs and j.get("status") not in ("queued", "running"):
@@ -644,6 +701,7 @@ class ThmClient:
         kinds: tuple[str, ...] = ("user", "decision", "blocker"),
         jobs: tuple[str, ...] = (),
         mode: str | None = None,
+        seen_notes: set[str] | None = None,
         poll_s: float = 3.0,
         timeout_s: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
@@ -654,19 +712,23 @@ class ThmClient:
         moving off ``mode`` (the mode the agent last saw), any of ``jobs`` (generation ids)
         finishing or failing, or a pending enhance request. So waiting on a render never means
         missing a note: the first of them returns. Notes read earlier and never answered return
-        too -- waiting on the user while they wait on you is the stall. The server going away
-        (a restart) is waited out, not reported.
+        too, once: an open note whose id is not in ``seen_notes`` wakes the wait (every open
+        note comes back, flagged ``open``); the same open notes seen again do not, so a wait
+        during a long job blocks until something genuinely new happens. ``seen_notes`` None
+        means nothing has been seen. The server going away (a restart) is waited out, not reported.
 
         The cursor is deliberately not advanced: ``inbox`` still owes the read, so "read before
         every generate" is unchanged.
         """
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        seen = seen_notes or set()
+        self.listening = True
 
         def once() -> list[dict]:
             woke = self._events(slug, cursor, kinds, tuple(jobs), mode)
             if not woke:
                 owed = self.open_notes(slug)
-                if owed:
+                if any(m.get("id") not in seen for m in owed):
                     return [{**m, "open": True} for m in owed]
             return woke
 
@@ -686,16 +748,21 @@ class ThmClient:
         jobs: tuple[str, ...] = (),
         modes: dict[str, str | None] | None = None,
         sessions: dict[str, str | None] | None = None,
+        seen_notes: dict[str, set[str]] | None = None,
         poll_s: float = 3.0,
         timeout_s: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> dict:
         """Block until any project needs the agent: a session waiting for a connect, a live
         session whose agent is gone, a user message or decision past that project's cursor, a
-        mode other than the one last seen there (``modes``), a listed render finishing, or an
-        open enhance request. Returns ``{slug, why, messages}``. One list request per poll; the
-        cards carry the session, so only projects with a live session get a closer look. The
-        server going away (a restart) is waited out.
+        mode other than the one last seen there (``modes``), a listed render finishing, an
+        open enhance request, or an open note not yet seen (``seen_notes``, slug to the ids
+        already handed back; the same open notes never wake twice). Every project is checked
+        each poll and every one with news is reported: ``{slug, why, messages, projects}``,
+        where ``projects`` lists ``{slug, why, messages}`` for each of them and the top-level
+        fields repeat the first. One list request per poll; the cards carry the session, so
+        only projects with a live session get a closer look. The server going away (a restart)
+        is waited out.
 
         ``cursors`` maps slug to the agent's saved inbox cursor there (None = never read).
         ``sessions`` maps slug to the session id this agent holds there: each poll on that
@@ -703,34 +770,40 @@ class ThmClient:
         never reads as unattended while the agent is only waiting.
         """
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        self.listening = True
         modes = modes or {}
         sessions = sessions or {}
+        seen_notes = seen_notes or {}
 
         def once() -> dict | None:
+            found: list[dict] = []
             for p in self.projects():
                 slug = p["slug"]
                 sess = p.get("agent_session") or {}
                 status = sess.get("status")
                 if status == "waiting":
-                    return {"slug": slug, "why": "session waiting", "messages": []}
+                    found.append({"slug": slug, "why": "session waiting", "messages": []})
+                    continue
                 if status != "live":
                     continue
                 if p.get("agent_gone") and sessions.get(slug) != sess.get("id"):
                     # live, but the server has heard no agent on it for a while: the harness that
                     # had it closed without ``end``. Connecting again takes it over.
-                    return {"slug": slug, "why": "agent gone", "session": sess.get("id"), "messages": []}
+                    found.append({"slug": slug, "why": "agent gone", "session": sess.get("id"), "messages": []})
+                    continue
                 held = self.session
                 self.session = sessions.get(slug) or None  # heard as the session we hold there, if any
                 try:
                     woke = self._events(slug, cursors.get(slug) or 0, kinds, tuple(jobs), modes.get(slug))
+                    owed = self.open_notes(slug) if not woke and int(p.get("open_notes") or 0) > 0 else []
                 finally:
                     self.session = held
                 if woke:
-                    return {"slug": slug, "why": f"{len(woke)} new item(s)", "messages": woke}
-                if int(p.get("open_notes") or 0) > 0:
-                    owed = self.open_notes(slug)
-                    if owed:
-                        return {"slug": slug, "why": f"{len(owed)} open note(s)", "messages": [{**m, "open": True} for m in owed]}
+                    found.append({"slug": slug, "why": f"{len(woke)} new item(s)", "messages": woke})
+                elif any(m.get("id") not in seen_notes.get(slug, set()) for m in owed):
+                    found.append({"slug": slug, "why": f"{len(owed)} open note(s)", "messages": [{**m, "open": True} for m in owed]})
+            if found:
+                return {**found[0], "projects": found}
             return None
 
         while True:
@@ -740,6 +813,150 @@ class ThmClient:
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("nothing from the user on any project")
             sleep(poll_s)
+
+    def event_stream(
+        self,
+        cursors: dict[str, int | None] | None = None,
+        *,
+        modes: dict[str, str | None] | None = None,
+        sessions: dict[str, str | None] | None = None,
+        poll_s: float = 3.0,
+        remind_s: float = 600.0,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> Iterator[str]:
+        """Every event that should reach the agent, as one line each, forever.
+
+        This is the code-owned replacement for the agent re-running ``watch``: it never returns on
+        its own (only ``should_stop`` ends it), never raises (a restarting or unreachable server
+        is waited out), and keeps its own record of what it has already said, so it needs nothing
+        from the agent and moves no inbox cursor. A harness runs it once, in the background, and
+        reads a line as a wake-up; the supervisor feeds each line to the headless agent.
+
+        A line is one of: a user message / decision / blocker, a server alert, a mode or drafts
+        change (with the new rules), an open note not yet announced, a reminder every ``remind_s``
+        while notes stay open and unanswered, a render that finished, an enhance request, a
+        session waiting for an agent or whose agent is gone. Starting it announces every note
+        that is open now, so a restart never drops one.
+        """
+        cursors = dict(cursors or {})
+        modes = dict(modes or {})
+        sessions = dict(sessions or {})
+        self.listening = True  # every poll below tells the server something is listening
+        announced: dict[str, set[str]] = {}  # slug -> open note ids already announced
+        reminded: dict[str, float] = {}
+        qc_announced: dict[str, set[str]] = {}
+        qc_reminded: dict[str, float] = {}
+        live_jobs: dict[str, set[str]] = {}
+        said: set[str] = set()  # one-shot keys: enhance request ids, waiting / gone sessions
+
+        def poll() -> list[str]:
+            lines: list[str] = []
+            for p in self.projects():
+                slug = p["slug"]
+                sess = p.get("agent_session") or {}
+                status = sess.get("status")
+                if status == "waiting":
+                    key = f"waiting:{slug}:{sess.get('id')}"
+                    if key not in said:
+                        said.add(key)
+                        lines.append(f"[{slug}] SESSION WAITING for an agent: connect")
+                    continue
+                if status != "live":
+                    continue
+                if p.get("agent_gone"):
+                    key = f"gone:{slug}:{sess.get('id')}"
+                    if key not in said:
+                        said.add(key)
+                        lines.append(f"[{slug}] AGENT GONE from the live session: connect to take it over")
+                try:
+                    # heard as the session this agent holds there, so a live session never reads
+                    # "agent gone" while the stream runs
+                    held, self.session = self.session, (sessions.get(slug) or None)
+                    try:
+                        if cursors.get(slug) is None:
+                            # no saved cursor: start at the end, the open notes below cover what is owed
+                            _, cursors[slug] = self.peek_inbox(slug, 10**9)
+                        out = self.get(f"/api/projects/{_q(slug)}/inbox", {"cursor": int(cursors[slug] or 0)})
+                        cursors[slug] = int(out["cursor"])
+                        now_mode = out.get("mode")
+                        for m in out.get("messages") or []:
+                            kind = m.get("kind")
+                            text = str(m.get("text") or "").replace("\n", " ")
+                            if kind in ("user", "decision", "blocker"):
+                                if kind == "decision" and m.get("status") == "replied":
+                                    text = str(m.get("note") or text).replace("\n", " ")
+                                    text += f" [CARD REPLY, change {m.get('change')}: if it is a take's card their words are the verdict: a problem or fix = `answer {m.get('id')} --verdict fail`, keep-it plus another task = `--verdict pass`]"
+                                hint = (m.get("context") or {}).get("hint")
+                                if hint:
+                                    text += f" [WATCH: {hint}]"
+                                lines.append(f"[{slug}] {kind.upper()} {m.get('id')}: {text}")
+                            elif kind == "system" and text.startswith(ALERT_PREFIX):
+                                lines.append(f"[{slug}] {text}")
+                        if now_mode and modes.get(slug) and now_mode != modes[slug]:
+                            lines.append(f"[{slug}] MODE CHANGED {mode_label(modes[slug])} -> {mode_label(now_mode)}. Rules now: {out.get('rules')}. Cards waiting on the user: {out.get('pending_cards')}. Re-plan before your next step.")
+                        if now_mode:
+                            modes[slug] = now_mode
+                        qc = list(out.get("qc_owed") or [])
+                        qc_ids = {q["media"] for q in qc}
+                        qc_seen = qc_announced.setdefault(slug, set())
+                        for q in qc:
+                            if q["media"] not in qc_seen:
+                                lines.append(f"[{slug}] TAKE LANDED, QC OWED {q['media']} in {q.get('bin_name') or q.get('bin')}: look at it and mark_take pass or fail")
+                        qc_seen.intersection_update(qc_ids)
+                        qc_seen.update(qc_ids)
+                        if qc and clock() - qc_reminded.get(slug, clock()) >= remind_s:
+                            lines.append(f"[{slug}] QC STILL OWED: {' '.join(q['media'] for q in qc)} -- the card reads 'agent QC pending' until you mark them")
+                            qc_reminded[slug] = clock()
+                        elif qc and slug not in qc_reminded:
+                            qc_reminded[slug] = clock()
+                        elif not qc:
+                            qc_reminded.pop(slug, None)
+                        owed = self.open_notes(slug) if int(p.get("open_notes") or 0) > 0 or announced.get(slug) else []
+                        seen = announced.setdefault(slug, set())
+                        fresh = [m for m in owed if m.get("id") not in seen]
+                        for m in fresh:
+                            if not any(f" {m.get('id')}:" in ln for ln in lines):
+                                lines.append(f"[{slug}] OPEN NOTE {m.get('id')}: {str(m.get('text') or '').replace(chr(10), ' ')}")
+                        seen.intersection_update({m.get("id") for m in owed})
+                        seen.update(m.get("id") for m in owed)
+                        if owed and clock() - reminded.get(slug, clock()) >= remind_s:
+                            lines.append(f"[{slug}] STILL OPEN, unanswered: {' '.join(str(m.get('id')) for m in owed)} -- answer each")
+                            reminded[slug] = clock()
+                        elif owed and slug not in reminded:
+                            reminded[slug] = clock()
+                        elif not owed:
+                            reminded.pop(slug, None)
+                        for r in self.enhance_requests(slug):
+                            key = f"enhance:{r['id']}"
+                            if key not in said:
+                                said.add(key)
+                                lines.append(f"[{slug}] ENHANCE REQUEST {r['id']} ({r.get('kind')}): run enhance-requests")
+                        running = live_jobs.setdefault(slug, set())
+                        for j in self.jobs(slug):
+                            if j.get("status") in ("queued", "running"):
+                                running.add(j["job"])
+                            elif j["job"] in running:
+                                running.discard(j["job"])
+                                lines.append(f"[{slug}] RENDER {j['job']} {j.get('status')} takes={j.get('takes') or []}")
+                    finally:
+                        self.session = held
+                except ThmError as exc:
+                    if exc.status >= 500:
+                        raise
+                    # a project that is private or gone is not this stream's business
+            return lines
+
+        delay = poll_s
+        while not should_stop():
+            try:
+                for line in poll():
+                    yield line
+                delay = poll_s
+            except (OSError, ThmError):
+                delay = min(30.0, delay * 2)  # the server is away or restarting: wait it out, never stop
+            sleep(delay)
 
     def connect(self, slug: str, harness: str) -> dict:
         result = self.command(slug, "connect_session", {"harness": harness})
@@ -756,12 +973,19 @@ class ThmClient:
         out = self.get(f"/api/projects/{_q(slug)}/inbox", {"cursor": int(start or 0)})
         self.cursor = int(out["cursor"])
         self.mode = out.get("mode") or self.mode
+        self._note_digest(out)
         return list(out.get("messages") or []), self.cursor
 
-    def post_message(self, slug: str, text: str, kind: str = "agent", attachments: list[str] | None = None) -> dict:
+    def post_message(self, slug: str, text: str, kind: str = "agent", attachments: list[str] | None = None, why: str | None = None, answers: list[str] | None = None) -> dict:
         """Sends the inbox cursor: a note that landed while the reply was written refuses the
-        post with ``inbox_behind`` and hands it over, so it is answered rather than talked over."""
-        return self.command(slug, "post_message", {"text": text, "kind": kind, "attachments": list(attachments or [])}, cursor=self.cursor)
+        post with ``inbox_behind`` and hands it over, so it is answered rather than talked over.
+        A ``report`` carries ``why`` (why you stopped) beside ``text`` (what you achieved)."""
+        body = {"text": text, "kind": kind, "attachments": list(attachments or [])}
+        if why is not None:
+            body["why"] = why
+        if answers:
+            body["answers"] = list(answers)
+        return self.command(slug, "post_message", body, cursor=self.cursor)
 
     def recall(self, slug: str, media_id: str, *, bin: str | None = None, reason: str | None = None) -> dict:
         """Put a bin back to the recipe that made a take: workflow, prompt, negative, references
@@ -790,7 +1014,21 @@ class ThmClient:
         out = self.post(f"/api/projects/{_q(slug)}/commands/{_q(name)}", dict(payload or {}), propose=propose, cursor=cursor)
         if isinstance(out, dict) and out.get("mode"):
             self.mode = out["mode"]
+        self._note_digest(out)
         return out
+
+    def _note_digest(self, out) -> None:
+        """Keep the server's own statement of the rules now in force and the cards waiting on the
+        user: the CLI prints it after every call, so the agent never works from memory of them."""
+        if isinstance(out, dict) and out.get("rules"):
+            self.rules = out["rules"]
+            self.pending_cards = out.get("pending_cards")
+            self.qc_owed = list(out.get("qc_owed") or [])
+
+    def agent_status(self) -> dict:
+        """Is anything listening for the user's notes: ``listening_s`` is the seconds since a
+        stream / watch last polled (None = never since the server started)."""
+        return self.get("/api/agent/status")
 
     def generate(self, slug: str, bin: str, *, propose: bool = False, params: dict | None = None, requested: bool = False, card: bool = False, reason: str | None = None) -> dict:
         """Queue a render of the bin's recipe. Sends the inbox cursor; the server refuses with ``inbox_behind`` when unread items exist."""

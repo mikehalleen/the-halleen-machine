@@ -13,7 +13,7 @@ import { LATER_GLYPH, LaterToggle, useLater } from "../components/LaterToggle";
 import { Hint } from "../components/Hint";
 import { JobStatusLine, execTimeLabel, jobPhaseLine, jobStepLabel } from "../components/JobProgress";
 import { LoraRow } from "../components/LoraRow";
-import { MediaThumb, ratioOf } from "../components/MediaThumb";
+import { MediaThumb, RefmodGlyph, ratioOf } from "../components/MediaThumb";
 import { RefMention, findMention, insertMention, matchMentions, type Mention, type MentionOption } from "../components/RefMention";
 import { TagEditor } from "../components/TagEditor";
 import { TakePreview } from "../components/TakePreview";
@@ -46,10 +46,18 @@ function firstLine(text: string | null | undefined): string {
   return (text ?? "").split("\n").find((l) => l.trim()) ?? "unknown error";
 }
 
+/** The builder graph's slot count (`workflows_refmod/minimax_h3_refmod_build.json`); the server refuses more with `too_many_images`. */
+const REFMOD_MAX_IMAGES = 8;
+
 /** How many references of one type the workflow takes (`Capacity.slots_for` on the server). */
 export function slotsOf(cap: CapacityOut, type: MediaType): number {
-  return type === "video" ? cap.video_slots : cap.image_slots;
+  if (type === "video") return cap.video_slots;
+  if (type === "refmod") return cap.refmod_slots;
+  return type === "image" ? cap.image_slots : 0;
 }
+
+/** The reference groups the slot grid draws, in order: images, videos, then RefMods. */
+const REF_GROUP_TYPES: MediaType[] = ["image", "video", "refmod"];
 
 /**
  * The fixed name of slot `n` for one media type: `image 2`, `video 1`, or on a video workflow
@@ -66,12 +74,12 @@ export function slotLabel(cap: CapacityOut, type: MediaType, n: number): string 
       return "end frame";
     }
   }
-  return `${type} ${n}`;
+  return type === "refmod" ? `refmod ${n}` : `${type} ${n}`;
 }
 
 /** Which slot group a reference belongs to; media the project no longer knows counts as an image. */
 function refType(r: ReferenceOut): MediaType {
-  return r.media?.type === "video" ? "video" : "image";
+  return r.media?.type === "video" || r.media?.type === "refmod" ? r.media.type : "image";
 }
 
 
@@ -124,11 +132,16 @@ interface BinBodyProps {
   onViewReference: (referenceId: string, mediaId: string) => void;
   onRemoveReference: (referenceId: string) => void;
   onReorderReferences: (order: string[]) => Promise<unknown>;
+  /** Build (or rebuild) the bin's RefMod from every image in its gallery. */
+  onBuildRefmod: () => void;
   agentLive: boolean;
 }
 
-function BinBody({ slug, data, wide, accept, generate, lead, jobs, onCancelJob, held, onDiscardHeld, projectTags, onCommitTags, agentLive, onSelect, onChoose, onPlayed, onDeleteMedia, onRecall, onCommitField, onCommitLength, onCommitLoras, onAddReference, onViewReference, onRemoveReference, onReorderReferences }: BinBodyProps) {
+function BinBody({ slug, data, wide, accept, generate, lead, jobs: allJobs, onCancelJob, held, onDiscardHeld, projectTags, onCommitTags, agentLive, onSelect, onChoose, onPlayed, onDeleteMedia, onRecall, onCommitField, onCommitLength, onCommitLoras, onAddReference, onViewReference, onRemoveReference, onReorderReferences, onBuildRefmod }: BinBodyProps) {
   const bin = data.bin;
+  // a RefMod build is a job on this bin too, but it makes no take: the chip shows it, not the strip
+  const jobs = allJobs.filter((j) => j.kind !== "refmod");
+  const refmodJob = allJobs.find((j) => j.kind === "refmod") ?? null;
   const workflows = useWorkflows();
   const images = (workflows.data ?? []).filter((w) => w.kind === "image");
   const videos = (workflows.data ?? []).filter((w) => w.kind === "video");
@@ -209,23 +222,26 @@ function BinBody({ slug, data, wide, accept, generate, lead, jobs, onCancelJob, 
     return () => ro.disconnect();
   }, [wide, generate, data.references.length, data.workflow?.has_negative, data.capacity.image_slots, data.capacity.video_slots]);
   const cap = data.capacity;
-  const totalSlots = cap.image_slots + cap.video_slots;
+  const totalSlots = cap.image_slots + cap.video_slots + cap.refmod_slots;
   const showRefs = totalSlots > 0 || data.references.length > 0;
   // references draw in the order they resolve: it names the imageN slots and numbers the handles
   const refsById = new Map(data.references.map((r) => [r.id, r]));
   /**
    * The slot grid: one group per media type, the workflow's slots laid out up front. A group
    * holds every reference of its type in bin order (usable, unused beyond the count, missing
-   * files alike) followed by a `+` for each slot still open. Ordinals are per type in bin
+   * files alike) followed by one `+` for the next open slot; the card's foot counts each type. Ordinals are per type in bin
    * order, so a group is one sortable list and dragging a tile onto a slot gives it that slot
    * and shifts the rest down; the last usable one drops to `unused` when the count is over.
    */
-  const groups = (["image", "video"] as MediaType[])
+  const groups = REF_GROUP_TYPES
     .map((type) => ({ type, refs: data.references.filter((r) => refType(r) === type), slots: slotsOf(cap, type) }))
     .filter((g) => g.slots > 0 || g.refs.length > 0);
+  // ordinals count per type, so the other groups keep their own order around the one being sorted
   const orderAcross = (type: MediaType, order: string[]) => {
-    const others = data.references.filter((r) => refType(r) !== type).map((r) => r.id);
-    return type === "image" ? [...order, ...others] : [...others, ...order];
+    const rank = (t: MediaType) => REF_GROUP_TYPES.indexOf(t);
+    const before = data.references.filter((r) => rank(refType(r)) < rank(type)).map((r) => r.id);
+    const after = data.references.filter((r) => rank(refType(r)) > rank(type)).map((r) => r.id);
+    return [...before, ...order, ...after];
   };
 
   /**
@@ -269,7 +285,10 @@ function BinBody({ slug, data, wide, accept, generate, lead, jobs, onCancelJob, 
     return g.refs.map((r) => {
       const ordinal = r.missing ? null : ++n;
       const slot = ordinal == null ? "missing" : ordinal > g.slots ? "unused" : slotLabel(cap, g.type, ordinal);
-      return { handle: r.handle, mediaId: r.media?.id, mediaType: r.media?.type, slot, dim: ordinal == null || ordinal > g.slots };
+      // a RefMod row is the same glyph as every other, and a shot's handle is its number, not
+      // its title: the row carries the bin's name, and matches on it too
+      const name = r.media?.type === "refmod" ? r.bin_name : undefined;
+      return { handle: r.handle, name, mediaId: r.media?.id, mediaType: r.media?.type, slot, dim: ordinal == null || ordinal > g.slots };
     });
   });
   const matches = mention ? matchMentions(mentionOptions, mention.query) : [];
@@ -336,6 +355,17 @@ function BinBody({ slug, data, wide, accept, generate, lead, jobs, onCancelJob, 
   };
   const mentionOpen = mention !== null;
   const keepOpenWithin = [promptRef, refsCardRef];
+  // the RefMod chip's facts: how many images would go in, and why the button is off when it is
+  const imageCount = data.media.filter((m) => m.type === "image").length;
+  const refmodTitle = refmodJob
+    ? "building this bin's RefMod from its images"
+    : imageCount === 0
+      ? "a RefMod needs at least one image in this bin"
+      : imageCount > REFMOD_MAX_IMAGES
+        ? `a RefMod takes at most ${REFMOD_MAX_IMAGES} images; this bin holds ${imageCount} — prune it first`
+        : data.refmod
+          ? `${data.refmod_stale ? "the gallery's images changed since this RefMod was built — " : ""}rebuild the RefMod from the ${imageCount} image${imageCount === 1 ? "" : "s"} here (same name; references to it keep working)`
+          : `encode the ${imageCount} image${imageCount === 1 ? "" : "s"} here into a MiniMax H3 RefMod other bins can bind (@${bin.slug || "bin"}.refmod)`;
   // the hero's pill: `take 3 · 1:23 to gen` when the take recorded how long ComfyUI took
   const took = selected ? genTime(selected) : null;
   const badge = selected ? `${mediaLabel(bin, selected)}${took ? ` · ${took} to gen` : ""}` : "";
@@ -427,6 +457,35 @@ function BinBody({ slug, data, wide, accept, generate, lead, jobs, onCancelJob, 
             </button>
           )}
           <span className="spacer" />
+          {/* the bin's RefMod (MiniMax H3): built from every image here, bound by other bins like a take */}
+          {(data.refmod || (data.refmod_possible && imageCount > 0)) && !accept && (
+            <span className={`refmod-chip ${data.refmod_stale ? "is-stale" : ""} ${refmodJob ? "is-building" : ""}`} title={refmodTitle}>
+              <RefmodGlyph size={14} />
+              {data.refmod ? (
+                <>
+                  <span className="refmod-chip-text">
+                    RefMod · {data.refmod.sources?.length ?? "?"} img{(data.refmod.sources?.length ?? 0) === 1 ? "" : "s"}
+                    {data.refmod.tokens ? ` · ${data.refmod.tokens.toLocaleString()} tokens` : ""}
+                  </span>
+                  {data.refmod_stale && !refmodJob && <span className="refmod-chip-stale">stale</span>}
+                </>
+              ) : (
+                <span className="refmod-chip-text">RefMod</span>
+              )}
+              {refmodJob ? (
+                <>
+                  <span className="refmod-chip-text is-live">{jobPhaseLine(refmodJob) ?? "building…"}</span>
+                  <button type="button" className="tag-link" onClick={() => onCancelJob(refmodJob.job)} title="cancel the build">
+                    cancel
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="tag-link" onClick={onBuildRefmod} disabled={imageCount === 0 || imageCount > REFMOD_MAX_IMAGES} title={refmodTitle}>
+                  {data.refmod ? "rebuild" : "build"}
+                </button>
+              )}
+            </span>
+          )}
         </div>
         <div className={`row thumbs-row takes-strip ${generate ? "" : "is-grid"}`} ref={stripRef}>
           {jobs
@@ -748,9 +807,7 @@ ${genTime(m)} to generate` : undefined}
         {showRefs && (
           <div className={`card card-strong refs-card ${mentionOpen ? "is-picking" : ""}`} ref={refsCardRef}>
             <div className="row">
-              <span>
-                References ({data.references.length}/{totalSlots})
-              </span>
+              <span>References</span>
               {data.references.length > 0 && !mentionOpen && (
                 <button
                   type="button"
@@ -770,7 +827,7 @@ ${genTime(m)} to generate` : undefined}
               {groups.map((g) => {
                 // slots the workflow still has open for this type, after the files that are there
                 const filled = g.refs.filter((r) => !r.missing).length;
-                const open = Array.from({ length: Math.max(0, g.slots - filled) }, (_, i) => filled + i + 1);
+                const open = filled < g.slots ? [filled + 1] : [];
                 return (
                   <div key={g.type} className="refs-group">
                     <SortableList ids={g.refs.map((r) => r.id)} onCommit={(order) => onReorderReferences(orderAcross(g.type, order))} layout="grid">
@@ -788,7 +845,7 @@ ${genTime(m)} to generate` : undefined}
                               {({ item, handle, isDragging }) => (
                                 <div
                                   className={`ref-tile ${r.missing ? "is-missing" : ""} ${unused ? "is-unused" : ""} ${isDragging ? "is-dragging" : ""} ${mentionOpen ? "is-pickable" : ""}`}
-                                  title={mentionOpen ? `put @${r.handle} in the prompt` : r.media?.path ?? "missing"}
+                                  title={mentionOpen ? `put @${r.handle} in the prompt` : r.media?.type === "refmod" ? `${r.bin_name}'s RefMod · @${r.handle} in the prompt reads as "${r.bin_name}"` : r.media?.path ?? "missing"}
                                   {...item}
                                   // the tile is its own grip; while the @ menu is up it is a pick target
                                   // instead: no drag, and no blur that would drop the caret or the keyboard
@@ -807,14 +864,16 @@ ${genTime(m)} to generate` : undefined}
                                     ratio={ratioOf(r.media)}
                                     dim={unused}
                                     dashed={r.missing}
-                                    onClick={mentionOpen ? () => pickMention(r.handle) : r.media ? () => onViewReference(r.id, r.media!.id) : undefined}
+                                    // a RefMod has nothing to view or swap: its tile only names it in the prompt
+                                    onClick={mentionOpen ? () => pickMention(r.handle) : r.media && r.media.type !== "refmod" ? () => onViewReference(r.id, r.media!.id) : undefined}
                                   />
                                   {!mentionOpen && (
                                     <button type="button" className="ref-remove" aria-label="Remove reference" onClick={() => onRemoveReference(r.id)}>
                                       ✕
                                     </button>
                                   )}
-                                  <span className="ref-label">@{r.handle}</span>
+                                  {/* every RefMod tile is the same glyph, so the tile names the bin */}
+                                  <span className="ref-label">{r.media?.type === "refmod" ? r.bin_name : `@${r.handle}`}</span>
                                   <span className="ref-slot">{slot}</span>
                                 </div>
                               )}
@@ -827,7 +886,7 @@ ${genTime(m)} to generate` : undefined}
                       const slot = slotLabel(cap, g.type, n);
                       return (
                         <div key={`open-${g.type}-${n}`} className="ref-tile is-empty">
-                          <button type="button" className="tile-add" aria-label={`Add ${slot} reference`} title={`add a ${g.type} reference · or paste an image (Ctrl+V)`} disabled={mentionOpen} onClick={() => onAddReference(g.type)}>
+                          <button type="button" className="tile-add" aria-label={`Add ${slot} reference`} title={g.type === "refmod" ? "bind a bin's RefMod (built on that bin's screen)" : `add a ${g.type} reference · or paste an image (Ctrl+V)`} disabled={mentionOpen} onClick={() => onAddReference(g.type)}>
                             +
                           </button>
                           <span className="ref-slot">{slot}</span>
@@ -837,6 +896,12 @@ ${genTime(m)} to generate` : undefined}
                   </div>
                 );
               })}
+            </div>
+            <div className="refs-counts">
+              {groups
+                .filter((g) => g.slots > 0)
+                .map((g) => `${g.type} ${Math.min(g.slots, g.refs.filter((r) => !r.missing).length)}/${g.slots}`)
+                .join(" · ")}
             </div>
           </div>
         )}
@@ -1108,6 +1173,15 @@ export function BinRoute() {
       { onSuccess: () => showToast("removed from this generation — media stays in its bin"), onError: (err) => showToast(errorText(err)) },
     );
 
+  /** Build or rebuild this bin's RefMod from every image in it; the job rides the bin's chip. */
+  const onBuildRefmod = () =>
+    command.mutate(
+      { name: "build_refmod", body: { bin: binId } },
+      {
+        onSuccess: (r) => showToast(r.change?.description ?? "building the RefMod"),
+        onError: (err) => showToast(errorText(err)),
+      },
+    );
   const onReorderReferences = (order: string[]) =>
     command.mutateAsync({ name: "reorder_references", body: { bin: binId, order } }).catch((err) => {
       showToast(errorText(err));
@@ -1265,6 +1339,7 @@ export function BinRoute() {
               onViewReference={onViewReference}
               onRemoveReference={onRemoveReference}
               onReorderReferences={onReorderReferences}
+              onBuildRefmod={onBuildRefmod}
               agentLive={session?.status === "live"}
             />
           )}

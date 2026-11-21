@@ -21,6 +21,10 @@ on van-halen and it stands as the default for every project:
    the seed that held, and render the candidate. QC the full-size take
    against the full constraint list again; a quarter pass is not a full pass.
 
+Each rung has its own QC gate: what a draft can and cannot be judged on is the table in
+`qc.md`, "Rung gates". Climb only on a pass of the rung you are on, and write the rung
+into the mark ("draft pass").
+
 Do not skip rungs on a new look. Skip to full size only when a bin is already
 holding and you are varying one clause on a known-good seed.
 
@@ -48,6 +52,10 @@ particular:
 
 If you cannot tell whether the user is iterating or done for the day, you are
 iterating.
+
+**With drafts on, a draft that passes is the delivery.** Do not follow it with a
+full-quality card nobody asked for; the user flips drafts off or asks when they want
+full size (L0011).
 
 ## One axis per attempt
 

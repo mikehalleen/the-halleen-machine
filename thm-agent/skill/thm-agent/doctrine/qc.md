@@ -1,6 +1,6 @@
 # QC
 
-How the agent judges a take and what it writes down. QC is the only thing
+How the agent judges a take, what it writes down, and what it does next. QC is the only thing
 that turns a render into a decision; `history --bin <id>` shows the next
 session nothing but the marks and notes you leave here.
 
@@ -21,6 +21,8 @@ session nothing but the marks and notes you leave here.
   remark is not a pass.
 - A pass is a claim about every axis at once. If you have not checked an
   axis, the take is `in_progress` with the unchecked axis named in the note.
+- A pass is a claim about one rung. A draft that passes has passed what a
+  draft can show ("Rung gates" below); the note says so.
 
 ## Sizes
 
@@ -41,6 +43,49 @@ start reference and the last frame converges to any end reference, so a clean
 first and last frame proves nothing about the middle.
 
 Do not raise frame count by habit. Four for routine, eight for risk.
+
+Limb and tail counts on a moving body are the exception: check them at 5 frames a second
+through the action (`ffmpeg -vf fps=5,tile`), not 8 frames across the take. A second tail
+that showed for 1.5 s passed an 8-frame check. Before the clip, trace the start picture head
+to tail: if the body crosses itself or shows any extra end, remake the picture with the body
+in one plain line (L0064).
+
+## The spec check
+
+Every shot bin carries its spec in its `description`: the one-liner written for the card
+(`filmmaking.md`, "The shot spec"), which says the size, the angle, who is where, where
+they look and what the camera does. `bin <id>` prints it. **Read it before you look at the
+take**, then test the take against it, field by field, before any other axis. The standing
+rules below ("every performer keeps moving", "count the dancers") apply only where the
+shot's own description says so: a take that does what its description asks is not failed
+for breaking a habit of yours (L0012).
+
+| field | how to check it | at which thumbnail |
+|---|---|---|
+| size | find where the frame cuts the body, then measure head height over frame height against the band in `filmmaking.md` | `grid` |
+| angle | find the horizon (or a far horizontal) against the subject's eyes; read the facing from the far cheek | `grid` |
+| headroom | the gap above the head over the frame height, against the band for that size | `grid` |
+| lead room | the face's centre between 0.30 and 0.45 of the width from the edge behind it | `grid` |
+| screen direction | each named person on their stated side; the mover's travel the stated way; the same in the first and last frame | `grid`, every sampled frame |
+| eyeline | where the eyes point, by frame direction; against the master two-shot of the scene | `detail` |
+| movement | one fixed background anchor in the first and last frame: did it hold, slide, or change size | `frames` |
+| count | people counted in every sampled frame; single things counted (one phone, one wheel) | `detail`, every sampled frame |
+
+A number beats an impression. Estimate the fraction and write it ("head 0.29 of frame:
+medium, as asked"; "headroom 0.22: loose"). **If `tools` lists a `frame` tool**, run it and
+quote its numbers instead of your estimate; its `GUIDE.md` says which verb answers which
+field and what it cannot judge. Without it, the estimate by eye is the check, and it is
+enough: the bands in `filmmaking.md` are wide enough to read from a thumbnail. Horizon and
+camera height are always by eye.
+
+A take that misses a field of its spec **fails on that field**, named, even when it is a
+handsome frame: the neighbours it has to cut against were planned around the spec. The one
+exception is the user's: when they pick a take that departs from the spec, the take is
+right and the description is wrong. Rewrite the description to match what they picked.
+
+A bin with no spec in its description (an older bin, a bin the user made) gets one written
+from its current take the first time you QC it, in a `set_bin_field description`, so the
+next take has something to be checked against.
 
 ## Method
 
@@ -106,6 +151,54 @@ Do not raise frame count by habit. Four for routine, eight for risk.
     prop variants (whose phone has which case), what is on the bar. A new
     keyframe that "looks right" grew a wristwatch and swapped Dev's red phone
     case for black.
+13. **Check the corners, not just the faces.** An object named anywhere in the prompt, a
+    look's off-screen target included, can be drawn into the frame: a monitor sat in the
+    bottom-right foreground of a take whose faces were all correct. Sweep the four
+    corners and the frame edges for anything the set never had (L0007).
+14. **Speed and distance are measured.** When the beat asks for speed, a moving car is
+    not enough: pull 8 frames and check the distance covered against time (a car driving
+    away is small by 1 s, tiny by 2 s, a speck by the end). For an "already moving" start,
+    stack the road strip from frames 0, 4, 8 and 12: identical lane dashes are a standing
+    start (L0008).
+15. **A beat shorter than the sheet's stride needs frames, not a sheet.** `frames --n 8`
+    on a 10 s clip samples every 1.4 s and cannot see a 0.4 s action. Fetch the file
+    (`thumb --size file`), tile the frames around the beat, and crop to the part under
+    judgement before marking either way (L0009).
+16. **Check a take's real size from the file**, never from the params: params are what
+    was asked for, not what the workflow rendered (L0010).
+
+## Rung gates: what each rung can judge
+
+The ladder (`iteration.md`) renders the same shot three times at rising cost. Each rung
+answers different questions, and a pass on one rung is a pass on **that rung's axes only**.
+The mark on a draft says which rung it is ("draft pass").
+
+| axis | draft (quarter, short) | hold (quarter, full length) | full size |
+|---|---|---|---|
+| spec: size, angle, headroom, lead room | **decide here** | confirm | confirm (they drift a little) |
+| count, sides, screen direction | **decide here** | every sampled frame | zoom the occupants: who is at the wheel in a wide |
+| the action and the beat (does the right thing happen, the right way round) | **decide here** | **decide here**: does it hold, or go static then jump | confirm |
+| movement (camera vs subject) | rough | **decide here** | confirm |
+| identity | in the rough: the right person, the right build | drift across the clip | **decide here**: the face at full resolution, every frame |
+| wardrobe, props, set dressing | the large pieces | persistence: nothing appears, vanishes or multiplies | **decide here**: small pieces, from behind, at the frame edge |
+| hands and fingers | cannot judge (too small) | cannot judge | **decide here**: count fingers on every raised hand |
+| text, labels, screens | cannot judge | cannot judge | **decide here** |
+| lip sync, the read | cannot judge by eye | words, voice and stress with the `audio` tool | **decide here**, and still the user's ear |
+| edges, halos, texture, colour blow-out | cannot judge | cannot judge | **decide here** |
+
+Three rules follow:
+
+- **A draft is never failed for what a draft cannot show**, and never passed for it either.
+  Soft faces and mushy hands at quarter size are the rung, not the take.
+- **A full-size render is a new take, not a bigger copy.** The same seed at full steps keeps
+  the composition and lets the details drift. Run the whole check again, and then the
+  full-size column: what was too small to read before (L0013).
+- **Climb only on a pass of the rung you are on.** A draft that misses its spec is fixed at
+  draft cost. Taking a wrong-size shot to full size to "see it properly" spends the
+  expensive render on a question the cheap one already answered.
+
+Where the workflow has no cheap rung (a partner API node: `quarter` is a no-op), every take
+is a full spend and gets the full-size column; size the attempt by duration instead.
 
 ## Failure modes
 
@@ -143,6 +236,27 @@ Look for each of these on every take. Name the one you found in the note.
   take. A reroll that changed nothing is a failed generation, not a pass;
   check the seed in `history` and say so in the note.
 
+## From the verdict to the next move
+
+The verdict names the axis that failed; the axis picks the fix. This is the short form of
+`iteration.md` ("Reseed vs reprompt vs rebind vs reframe"), keyed the way the note is.
+
+| what failed | first move | if it fails the same way twice |
+|---|---|---|
+| size, headroom, lead room | restate the size as the first words of the prompt; remove any noun the crop does not show (shoes on a waist-up) | bind a pose or framing plate that already has the size; crop a copy only if the user asks |
+| angle, facing | state camera height and facing first; say what the camera can and cannot see | derive the view from the nearest view you already have (a plate at that angle) |
+| screen direction, sides | lock sides by wardrobe, not name ("on the LEFT, the man in the blue hoodie") | check the start still and the plate: a swap in every seed lives in the reference |
+| eyeline | name the look by frame direction; never name an off-screen target | restage the start frame from the scene's map; never mirror without checking the master |
+| movement | say whether the camera or the subject moves, and anchor the start of the move | regenerate the start frame so it supports the move |
+| count, clones, extras | count lock at the head of the prompt; remove every mention of a person not in frame | reframe to fewer people |
+| identity | check the binding first; a close portrait beats a wide take as the reference | demote or unbind a bound clip; fix the plate |
+| action wrong way round, beat reversal | reseed once | rewrite the action as a held state with a time range and a visible test |
+| static, late motion | name the visible change and a deadline | a start frame already in motion (hot start) |
+| hands, text, small detail (full size only) | reroll once on a new seed | reframe so the detail is larger, or out of frame |
+| anything present in every seed | stop rolling: look at the start still and the plates (L0014) | fix it in the still's bin, then redo the clip |
+
+One axis per attempt, and the note's `changed:` line says which.
+
 ## Audio QC
 
 You cannot hear, but you can measure, and the note says what was measured. The
@@ -172,6 +286,11 @@ You cannot hear, but you can measure, and the note says what was measured. The
 4. **The levels.** `tool audio levels <media>`: clicks and pops with their times,
    stray bursts at the head or tail, a hot peak. No flags and a voice P90 in the
    project's usual band is "levels fine".
+
+On a long export, transcribe the dialogue window, not the whole file: a minute or more with
+long silences comes back as garbage, which is not a missing line (L0057). Never say a line
+cannot be checked before running `transcribe` and `voice` on it; on a window of a word or two
+the score is weak, so go by the margin between the voices and say that it is weak (L0058).
 
 The note states what was measured and the correction, in one line each:
 
@@ -206,6 +325,7 @@ it for the next session, which will have the note and the thumbnail and
 nothing else. Template, one line each:
 
 ```
+spec:    <each field of the shot's spec that you tested, with its number: ok, or FAIL and what it was>
 changed: <what changed since the previous take: prompt clause, seed, reference, framing>
 fixed:   <what that change repaired>
 broke:   <what it regressed, or none>
@@ -213,10 +333,35 @@ open:    <what is still wrong or unverified, including "please listen" items>
 audio:   <words / voice / stress / levels as measured, and the correction, when the take has sound>
 ```
 
-The first line is the important one. History diffs the prompt for you, but it
+```
+spec:    medium ok (head 0.28); eye level ok; Sally left, Jim right ok; eyeline FAIL (to the
+         lens, wanted off right); static ok; 2 of 2 people; draft pass on framing only
+```
+
+The `spec:` line is what makes the mark a measurement, and it names the rung ("draft
+pass") so nobody reads a quarter-size pass as a finished take. The `changed:` line is
+the one history cannot give you: it diffs the prompt for you, but it
 does not know why you changed it or what you were trying to fix. A note that
 says only "hands better" tells the next session nothing about the seed, the
 reference, or the still-open count problem.
+
+## When a take teaches you something
+
+Most takes teach nothing new: the recipe said what would happen and it did. File a lesson
+(`lesson add`, SKILL.md "What a take taught you") when, and only when, one of these is true
+of the take you just marked:
+
+- the `fixed:` line names a cause that is not in the model's recipe or in these files;
+- the `broke:` line contradicts a rule you were following;
+- the same failure has now survived two different fixes, and you know which reference or
+  clause it lives in;
+- the user corrected a verdict of yours and the correction is a rule ("a speed shot needs a
+  distance check"), not a taste.
+
+And `lesson again <id>` when a lesson already in the log just happened again on another
+take: that is how a hunch becomes proven. A lesson is one sentence of what you saw and one
+sentence of the rule, with the takes as evidence; the axis is the field of the spec it is
+about, or `identity`, `motion`, `look`, `audio`, `prompt`, `workflow`, `process`.
 
 ## Cost rules
 

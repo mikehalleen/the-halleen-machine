@@ -44,6 +44,26 @@ generations at once as you start, each with its own seed (`bin` shows them as ac
 a bin with no workflow holds files and cannot render. A landed take stays in the bin's
 `unseen` list until the user looks at it.
 
+**One bin per shot; a correction is a new take, never a new bin** (L0075). A bin that is a
+shot stands in the sequence for that shot: a fix or a retry ("they must not cast a shadow",
+"try it again, sadder") keeps the shot's intent and its place, so change the recipe and
+generate the next take **in that bin**. Never a bin per version ("no shadow", "sad
+version"): that means swapping bins in the sequence to see a take. A shot
+that starts from a keyframe is still one bin: generate the keyframe there; once it is
+approved, switch the bin to the video workflow, bind that keyframe as its reference, and
+rewrite the prompt for the video. The keyframe's recipe stays in its take (`recall` brings it
+back); no second bin keeps it. Name the bin for its shot ("out the door"),
+never its stage: no "clip" or "keyframe" in a name. The stage is a tag: tag the bin
+`keyframe` and generate the keyframe; once it is approved, add the `clip` tag and generate
+the clips. One bin may carry both tags (L0076). A new bin is right only for:
+- a new shot, or a reusable asset (a character, a location);
+- a true fork the user wants kept, an alternate ending ("I want to keep an alternate version
+  of this"): offer a new bin and a new sequence for it;
+- an experiment whose churn should stay out of the shot ("let's workshop a new view of the
+  scene", "I want to iterate on some outfits"): iterate in its own bin, and once a direction
+  settles, ask the user whether to move the winning recipe into the existing bin or keep the
+  new one.
+
 ## Tools
 
 One CLI, one process per call, ASCII output, `--json` for parsing:
@@ -55,7 +75,7 @@ python thm-agent/cli.py [--server URL] [--project SLUG] [--json] <command>
 | command | what it does |
 |---|---|
 | `sessions` | every project: session status, mode, harness, open blocker, pending count |
-| `watch [--jobs g_a,g_b]` | **the one wait.** Blocks until a project needs you: a waiting session, a user message or decision, the session mode changing (`MODE CHANGED: ...`, its own wake item), a listed render finishing or failing, an enhance request, or a **server alert** (`alert: ...` system lines: a render with no progress for 10 min, ComfyUI not reachable, ComfyUI restarting). With `--project`, that project only. It rides out a server restart by itself, and polling as the sessions you hold keeps them attended (no more `agent gone` on your own session after a quiet spell). While renders run, wait here with `--jobs` -- never in a loop of your own, never in a blocking `generate --wait`: a note posted mid-render must reach you on the next poll |
+| `watch [--jobs g_a,g_b]` | **the one wait.** Blocks until a project needs you: a waiting session, a user message or decision, the session mode changing (`MODE CHANGED: ...`, its own wake item), a listed render finishing or failing, an enhance request, or a **server alert** (`alert: ...` system lines: a render with no progress for 10 min, ComfyUI not reachable, ComfyUI restarting). With `--project`, that project only; without, **every** project with news is reported in one wake (each block ends with its own `next:`), the first leading. **Open notes wake it once**: a note read and not yet answered comes back flagged `[OPEN id]` the first time, then never again -- so during a long job `watch` blocks until something genuinely new (a note, a decision, a mode change, a listed render, an enhance request, an alert), and when it wakes on one of those while notes are still open it appends `still open, each a task (answer them): <ids>`. Every user and decision line carries its msg id. Never wrap `watch` in a poller of your own: it is the poller. It rides out a server restart by itself, and polling as the sessions you hold keeps them attended (no more `agent gone` on your own session after a quiet spell). While renders run, wait here with `--jobs` -- never in a loop of your own, never in a blocking `generate --wait`: a note posted mid-render must reach you on the next poll |
 | `wait`, `connect --harness claude-code` | block until a session waits; join it. `connect` prints the **resume summary**: mode, open notes, renders running or queued, renders a restart or reboot cut off (re-run them or let them go), your last post, the project rules. Start from that, not from memory |
 | `resume`, `rules` | the resume summary at any time; the project's standing rules alone. A rule is added with `cmd add_project_rule --payload '{"kind": "qc"\|"continuity"\|"other", "text": "..."}'` and retired with `cmd remove_project_rule` |
 | `create --name "X" [--brief "..."] [--audio song.mp3]` | harness-first: make a project with the brief the user gave you; `--audio` puts the song it is built from into a `Music` bin tagged `music` (see `music.md`) |
@@ -65,8 +85,10 @@ python thm-agent/cli.py [--server URL] [--project SLUG] [--json] <command>
 | `project`, `bin <id>` | the project; one bin with its recipe, gallery (takes, QC marks, provenance), references with handles, capacity |
 | `inbox` | messages since your cursor; saves the new cursor. A user note may carry `context` (`[about: bin … - media … (take N)]`): the bin and lead media they were looking at, so "this take" / "this video" means those ids. It may also carry `[files: f_… (name)]`: pictures the user pasted into the note to show you something (a marked-up frame, an outside example). They are the note's, not the project's: in no bin, with no media id |
 | `file <f_id>\|<m_id> --out f.png`, `keep <f_id> --bin <id>` | look at a note's file (always look before you answer the note), or fetch a take's file by its media id; `keep` makes it project media in a bin, only when the user says to use it in the project |
-| `notes`, `answer <msg_id> [<msg_id> ...] --did "..."` | your to-do list: every user note (and every reply typed on a card) you have not accounted for, and how you close one. **Reading a note closes nothing.** `inbox` prints the id of each note it hands you; a note stays open until `answer` names it with what you did, in a few words the user reads on the note itself ("quarter re-render queued", "fixed in take 11", "waiting on your Yes on the P05 card", "cannot: the plate has no rear view"). `watch` does not block while a note is open: it hands the open ones back |
+| `notes`, `answer <msg_id> [<msg_id> ...] --did "..."` | your to-do list: every user note (and every reply typed on a card) you have not accounted for, and how you close one. **Reading a note closes nothing.** `inbox` prints the id of each note it hands you; a note stays open until `answer` names it with what you did, in a few words the user reads on the note itself ("quarter re-render queued", "fixed in take 11", "waiting on your Yes on the P05 card", "cannot: the plate has no rear view"). `watch` hands the open ones back once, then blocks until something new, reminding you of the open ids on every later wake |
 | `post "text" [--attach m]`, `blocker "text"` | talk to the user; a blocker means you are stuck |
+| `report "what you achieved" --why "why you stopped" [--attach m]` | auto: you stopped with the goal reached; a no-button card that waits on the user until seen |
+| `plan <bin> [<bin> ...] [--quarter] [--draft]`, `plan --clear` | the renders you intend to send next and have not queued, one bin per render: the user's bar counts them in its time until the GPU is free (the server estimates; you only name them). Each goes as you queue its bin |
 | `withdraw <card> [--reason "..."]` | take back one of your own cards still waiting (a `propose-shots` card posted in auto, a render card for a take you have since failed): it closes with your reason on it; nothing runs, nothing is undone. A card the user has answered is theirs and stays |
 | `cancel <job> [--requested] [--reason "..."]`, `restart-comfy [--requested] --reason "..."` | **the GPU levers, narrowly.** `cancel` stops a live render (the runner and the prompt in ComfyUI); `restart-comfy` stops and starts ComfyUI through the server (the user's own script) and queues every live render again, to start when it answers. **In auto you use them on your own judgement** (a render queued by mistake, a stall alert, ComfyUI not answering); **in every other mode only when the user asked** (`--requested`; `requested_required` otherwise -- then `post` what you would do and wait). Both put a line in the feed. Never restart ComfyUI any other way |
 | `status "text"` | what you are doing right now, for the strip, no feed line: every call already reports itself ("reading your messages"); use this before a step that takes a while |
@@ -79,9 +101,12 @@ python thm-agent/cli.py [--server URL] [--project SLUG] [--json] <command>
 | `recipe <media>` | how a media was made: workflow, prompt, references, full params; works on a ComfyUI output uploaded by hand too, read from the graph the file carries |
 | `recall <media> [--bin <id>] [--generate]` | put the bin back to the recipe that made a take (workflow, prompt, negative, references with handles, loras, length); `--generate` renders it again on the same seed **at the session's tier**, not the take's (drafts on: quarter and draft go on where the workflow has them; the full-quality re-render is a card). It prints the references with their ids as they stand after the recall (a reference the bin already held keeps its id). "Go back to take 3 and change X" is `recall`, then the one change: the recipe is in the take, never ask the user for it |
 | `check --bin <id>` | every `@handle` in the prompt against the references; start/end positions |
-| `guide <workflow>` | the workflow's prompt rules, the same text the Enhance button rewrites by |
-| `workflows`, `jobs` | what the server offers; render jobs and errors |
-| `workflows runs`, `workflows import <name> [--run id] [--system-prompt-file f] [--tag NODE=TAG] [--untag NODE] [--dry-run] [--replace]` | **bring in a workflow the user has working in ComfyUI**: tagged and saved by the server from the run in ComfyUI's history, with a tagged copy in `samples/workflows_openincomfy/` for the user to open. Read `workflow-import.md` first: it covers the enhancer system prompt you research when the graph has none |
+| `refmod <bin> [--wait]` | build (or rebuild) the bin's MiniMax H3 RefMod from every image in its gallery (at most 8: prune first). It lands on the bin, not as a take; `bin <id>` shows it with its token cost and a STALE mark when the gallery changed since. Other bins bind it with `cmd bind_reference media=<its id>` into a workflow with `refmod_slots` (`@<slug>.refmod`, no prompt token: name the character). Rules in `recipes/minimax-h3.md`, Shape |
+| `guide <workflow>` | the workflow's prompt rules, the same text the Enhance button rewrites by; **the model it drives** (`model: minimax-h3`, read from the graph, so a renamed file answers the same) with the recipe file to open; whether the guide is the workflow's own format spec (`OWN GUIDE`: write the bin prompt in that form) or the app's generic one (`DEFAULT GUIDE`: the recipe is the format authority); and how many lessons wait for that model |
+| `workflows`, `jobs` | what the server offers, each with its model; render jobs and errors |
+| `workflows model <name> --model <id>` | say which model a workflow drives when `guide` prints none (a new model, an unusual graph). Kept against the graph, not the file name; `--model none` forgets it |
+| `lesson add --axis A --saw "..." --rule "..." [--model id \| --workflow name] [--rung draft\|hold\|full] [--target file] [--evidence m_1,m_2]`, `lesson again <id> [--evidence ...] [--note "..."]`, `lesson list [--model id] [--axis A]`, `lesson show <id>`, `lesson set <id> [--rule] [--target]`, `lesson axes` | **what a take taught you**, kept across every project (see "What a take taught you" below): `add` files one, `again` says the same thing just happened on another take (a second project makes it proven), `list` reads the ones not yet written into a recipe. Their status is the user's: promotion into these files happens in a review, never by you |
+| `workflows runs`, `workflows import <name> [--run id] [--model id] [--system-prompt-file f] [--tag NODE=TAG] [--untag NODE] [--dry-run] [--replace]` | **bring in a workflow the user has working in ComfyUI**: tagged and saved by the server from the run in ComfyUI's history, with a tagged copy in `samples/workflows_openincomfy/` for the user to open. The report names the model it recognised; pass `--model` when it recognised none. Read `workflow-import.md` first: it covers the enhancer system prompt you research when the graph has none |
 | `loras [--find text]` | the lora files the server can load. Add one with `cmd set_bin_field --payload '{"bin":"<id>","field":"loras","value":[{"name":"<as listed>","strength":0.8}]}'` (the whole list: keep the bin's others). Never type a lora name from memory or a filename you saw elsewhere: list, then copy |
 | `thumb <media> --out f.webp [--size grid\|detail\|poster\|file]` | a thumbnail or the file, for vision QC |
 | `frames <media> --out sheet.webp [--n 4]` | a contact sheet of a video's frames, times stamped |
@@ -107,18 +132,25 @@ ids are in `bin <id>`; `--json` on anything gives the server's record.
   and the server rendered it with only `unused_handle` warnings; guard every computed
   prompt (`[ -n "$P" ] && ...`) before `set_bin_field`.
 
-Reference files beside this one, read when the step needs them: `publishing.md` (the post:
-what a YouTube title and description are for, the limits, what stays the user's), `filmmaking.md` (shot
-grammar: how a character is introduced, what each shot size says, the line, coverage of a
-beat, continuity across clips -- read before any shot list), `recipes.md` (prompt and
-reference craft, per workflow), `project-recipes.md` (what passed on real projects, with
-the model each was written for), `qc.md` (how to look and how to write the mark),
-`iteration.md` (what to change next and when to stop), `params.md` (what `generate
---params` can carry). A sibling skill, `../thm-performance/SKILL.md`, directs the people
-in a shot (the Katselas Checklist as prompt tools, the moment before, one performance book
-per character, the "average performance" QC axes): read it before a shots card that puts a
-person in frame, when a take reads posed or flat, and when the user asks for a more natural
-performance. Never for plates, props or locations.
+**The files beside this one**, read when the step needs them. They come in three layers,
+by how fast they change:
+
+| layer | file | what it is | read it |
+|---|---|---|---|
+| doctrine (changes rarely) | `doctrine/filmmaking.md` | film language as a **shot spec**: size, angle, headroom, lead room, screen direction, eyeline, movement, count, each with a test you can run on a frame; intros, coverage, the line, continuity | before any shot list or shots card |
+| | `doctrine/prompting.md` | prompt and reference craft that holds on every model: frames, motion, references and identity, scale, LoRAs | before the first prompt of a session |
+| | `doctrine/qc.md` | how to look: the spec check, what each rung of the ladder can judge, failure modes, audio, the note, and which fix follows which verdict | before the first `mark_take` of a session |
+| | `doctrine/iteration.md` | the draft-to-full ladder, one axis per attempt, reseed vs reprompt vs rebind vs reframe, when to stop | before the second take of any bin |
+| recipes (change with the models) | `recipes/<model>.md` | one file per **model**, whatever its workflow is called today: Shape, Proven, Probed, Failed. `guide <workflow>` prints which file | before the first prompt on a workflow |
+| lessons (change every session) | `lesson list --model <id>` | what takes have taught since the last review, not yet in a recipe; read as Probed | with the recipe |
+| procedures | `params.md` | what `generate --params` can carry | when a param is refused or ignored |
+| | `music.md` | building a piece from a song | when the project has a `Music` bin |
+| | `workflow-import.md` | bringing in a workflow from ComfyUI | before `workflows import` |
+| | `publishing.md`, `thumbnails.md` | the post (YouTube title, description, limits, what stays the user's); a thumbnail from a project asset with `scripts/thumbnail.py` | before the first `publish new`; when asked for a thumbnail |
+
+`tools` may list measuring tools the user installed (`audio`; a `frame` tool when present):
+each is optional, each has a `GUIDE.md`, and every check in the doctrine works by eye
+without one.
 
 ## Modes
 
@@ -133,14 +165,19 @@ and `project` show it.
   a click. Do not post between the goal and the finish except a blocker
   or an answer to a user message; the strip shows what you are doing from every call
   you make, and `status` names a longer step ("QC on take 12", "rewriting the prompt
-  for Video 6") so the user is never left wondering. When you think the goal is met,
+  for Video 6") so the user is never left wondering. When you send renders one at a time
+  on purpose (to QC each before the next), `plan` the rest of the run as soon as you know
+  it, and again whenever it changes (a QC fail adds a re-render, a cut drops one); `plan
+  --clear` if you call the run off. When you think the goal is met,
   **present the finished candidate as a card**: `cmd mark_take --card --payload
   '{"media": "<the pick>", "status": "pass", "note": "..."}'` (the card shows the take;
-  the user's verdict lands on it), then post **one** summary (candidates worst to best,
-  media attached, the pick named and selected, what worked, what is open). Then `watch`.
-  That one card is the only ask in auto: `--card` on anything else is noise, and the user
-  answers the summary in chat if they disagree. "Done" means your own QC passes the goal
-  as stated, or you hit the cap in `iteration.md` and say so. A list the user should pick
+  the user's verdict lands on it), then **`report`** once: what you achieved (candidates
+  worst to best, media attached, the pick named and selected, what worked, what is open)
+  and `--why` you stopped (your QC passes the goal, or the cap). It is a card with no
+  buttons that shows yellow to the user until they have seen it; never a plain `post` for
+  the finish. Then `watch`. That one card is the only ask in auto: `--card` on anything
+  else is noise, and the user answers the report in chat if they disagree. "Done" means your own QC passes the goal
+  as stated, or you hit the cap in `doctrine/iteration.md` and say so. A list the user should pick
   from (shot ideas, variants) goes as `propose-shots` cards, never as prose: one card per
   shot is where they approve, rewrite or close each, and each approval builds that one.
 - **drafts first** (a switch, not a mode; `project` shows `drafts` on the session and it
@@ -155,8 +192,9 @@ and `project` show it.
   the record with a warning (`draft_unsupported`, `quarter_unsupported`) and the render runs
   at the one tier it has (klein has no draft switch; `{"draft": true}` on it just warns). Anything
   short of all it has -- a full-size video, or draft off where the workflow has it -- is refused as a bare `generate` (`full_quality_ask`): ask
-  with `propose-shots`, one item, `bin` = the bin, when a draft has passed your QC and is
-  worth the spend. The card asks the user "regenerate this video
+  with `propose-shots`, one item, `bin` = the bin, only once the user has named full size.
+  An approved draft settles the recipe and nothing more: never follow an approval with a
+  full-quality card; stay on drafts until the user says full size (L0068). The card asks the user "regenerate this video
   at full quality?" and comes back three ways: **Yes** (it renders now), **Later**
   (approved, but the render is saved held and the user releases it when they choose:
   `--show` says so; do not wait on it, do not re-ask, move on to the next draft), or
@@ -166,7 +204,7 @@ and `project` show it.
   are for the interactive session; full-size renders are the overnight run, started only
   on an explicit instruction naming it, as a batch. An approved draft, bin or assembly
   settles the recipe, not the time: keep rendering at draft quality while the user is
-  giving small changes at a quick cadence. `iteration.md`, "Rung 3 is a commitment".
+  giving small changes at a quick cadence. `doctrine/iteration.md`, "Rung 3 is a commitment".
   What counts as a draft is data, not memory: `quarter` on a video, and `draft` on a
   workflow that has a `THM-IsDraft` switch (`bin` or `workflows` says `draft=supported`).
   A workflow without one has no draft setting; its own step count is the render's.
@@ -203,8 +241,11 @@ and `project` show it.
   fail and the card closes itself, then render), and a render whose bin binds a take
   still owing its verdict (the clip from an unapproved still). Both are refused with
   `verdict_owed`; everything else runs. Twelve shots
-  with a still each: render all twelve stills, twelve cards land, and hold each clip
-  until its own still is approved -- never queue the stills one at a time behind each
+  with a still each: render all twelve stills, each a card the moment it lands, and hold
+  every clip until the round's stills have all landed and its own still is approved.
+  Everything that needs the user's decision is in front of them before a long render
+  starts, so they review and write notes while it runs: firm at full size, the default
+  order for drafts too (L0046). Never queue the stills one at a time behind each
   other's verdict, and never wait on a card for a take nothing else needs. QC each take
   as it lands, `mark_take` it (a fail closes its own card), and keep going; `watch`
   only when nothing unblocked is left. A batch approved on a `propose-shots` card queues
@@ -215,6 +256,8 @@ and `project` show it.
   extra bins.
 - **video_review**: the same, for video only: stills land done and you QC them yourself;
   every video take is a card; a clip made from a pending video take waits, nothing else.
+  Present each video take with `mark_take --card`, never with `quiet` set: check any
+  helper of yours for a default `quiet` before the first mark in a card mode (L0067).
 - In every mode but plan, `propose-shots` is how you ask before a spend: a full-size
   render, a long batch, a list of ideas. Never `--propose` a bare `generate` (refused,
   `propose_render`): the take is judged after it lands, or the batch before it starts.
@@ -357,10 +400,13 @@ applied stays applied, what was proposed never runs.
    A note that starts "Dev note", "Note to dev" or "To developer" is for the person
    building THM, not for you: one line back ("noted for the developer"), never act on it,
    never carry it anywhere.
+   At connect, `post` one line naming the mode and what it means for renders (L0052).
 2. **The brief is the project's, written once.** A session on an existing project starts
    with kickoff notes and the wrap-up the last session posted; the feed and any notes
    since are your instructions. A contentless kickoff ("hello"): pick the obviously
    unfinished bin, say your read in a `post`, and go.
+   What the user tells you mid-session (names, rules, titles) goes into the brief or the
+   bin's `description` the moment it arrives; never ask for it twice (L0050).
 3. **Configure before you build.** If `project` says not configured, derive from the
    brief: canvas (`720x1280` vertical, `1280x720` wide, `1024x1024` square, `832x1216`
    portrait), default workflows from `workflows`, global prompts. One
@@ -370,9 +416,19 @@ applied stays applied, what was proposed never runs.
    lists what arrived. A refused `post` means a note landed while you were writing:
    `inbox`, then answer everything in one post. Never let a second note wait because the
    first was being answered.
-5. **Know the workflow before the first prompt.** `guide <workflow>` once per workflow
-   per session, then `recipes.md` for that workflow's craft. Negatives only where
-   `has_negative`; the H3 format, the LTX voice rule, the WAN posture rule live there.
+   `watch` guards the feed only while you are in it: between the steps of long work of
+   your own (a batch of prompts, QC of many takes, an export), run `inbox` so a new note
+   reaches you (L0049). On a project built from the user's own plates, look at the intake
+   bin's media at the top of every loop: uploads arrive as system lines (L0051).
+5. **Know the model before the first prompt.** `guide <workflow>` once per workflow
+   per session: it prints the model the graph drives, the recipe file for that model
+   (`recipes/<model>.md`: read it), whether the guide text is the workflow's own format
+   spec or the generic one, and how many lessons wait (`lesson list --model <id>`: read
+   them as probed hints). The recipe is keyed by the model, never the file name: a
+   workflow renamed since last week lands on the same recipe. `doctrine/prompting.md`
+   holds what is true on every model. Negatives only where `has_negative`; the H3 form,
+   the LTX voice rule, the WAN posture rule live in their recipes. No model printed means
+   no recipe: work from the guide, and `workflows model` it if you know what it drives.
 6. **One bin at a time.** Name it, set workflow and prompt, bind references, `check`,
    render, QC, mark, move on. **A name is a title, never a number.** Two to four words
    for what the bin is about, from the user's intent: a shot is "he agrees", "keys
@@ -389,31 +445,51 @@ applied stays applied, what was proposed never runs.
    is separate. A look worth
    keeping gets its own bin; a bin made by mistake is `delete_bin`. Global prompts are
    appended at render time; do not repeat them. **More than one at a time is a
-   `propose-shots` batch**, one card per shot, shot-listed with `filmmaking.md` first: a
-   beat becomes a size, an angle and one action, and the one-liner says what the viewer
-   must see (an intro is a readable face, medium, held -- never an entrance from the
-   edge). Write the items to a file (name, one-line
+   `propose-shots` batch**, one card per shot, shot-listed with `doctrine/filmmaking.md`
+   first: a beat becomes a **shot spec** (size, angle, who is on which side, where they
+   look, what the camera does, how many people) and one action, and the one-liner says
+   that spec in plain words, in that order, so the user reads what will be rendered and
+   QC later reads what to test (an intro is a readable face, medium, held -- never an
+   entrance from the edge). The one-liner is the item's `description` and stays on the
+   bin: a retake that changes the framing rewrites it first. Write the items to a file (name, one-line
    description, the full prompt, workflow, reference media ids, length, quarter), propose,
    `watch`, then `propose-shots --show <card>` per card for kept, rewritten or closed;
    cards are decided in any order and some may stay open. Size the batch for the ComfyUI
    config that is up: each approved render queues as its card is approved.
-7. **Handles, not names.** A handle is the bin's frozen slug plus the file's extension,
-   `@shot-18.png` for a shot's still, `@jim.png` for a character, as `bin <id>` prints it;
-   it never follows a retitle. Write bound handles into the prompt; `check --bin` after
-   every prompt write and confirm no unknown token. Ids address everything. Never set
-   `slug` yourself (refused): that rename rewrites prompts and is the user's.
+   Address a bin by its id, never by a name-prefix match: a prefix can match two (L0048).
+   When a bin changes to a workflow of another model family, check its `loras`: one the
+   new workflow cannot load kills the render before it starts (L0053). Tags: a bin that
+   only binds another bin's still is `clip` alone; `keyframe` is for a bin that holds new
+   keyframes, and such a bin carries both (L0047).
+7. **Handles, not names.** A handle is the bin's slug plus the file's extension,
+   `@shot-18.png` for a shot's still, `@jim.png` for a character, as `bin <id>` prints it.
+   An asset bin's slug is its title's: renaming "Jim" to "Jim Vane" makes it `@jim-vane.png`
+   in every prompt that said `@jim.png` (one project-wide change, undone whole on reject);
+   a shot's is its number whatever it is called. Write bound handles into the prompt;
+   `check --bin` after every prompt write and confirm no unknown token. Ids address
+   everything. Never set `slug` yourself (refused): the handle alone is the user's.
 8. **History before every reprompt.** `history --bin` shows what changed between the take
    that failed and the one that passed. One axis per attempt; the ladder (quarter and
    short to prove, longer to hold, then full size); reseed once for a direction failure;
-   two identical rerolls is the cap. All of it in `iteration.md`. **Every take carries
+   two identical rerolls is the cap. All of it in `doctrine/iteration.md`; which fix
+   follows which failed axis is the table in `doctrine/qc.md`, "From the verdict to the
+   next move". **Every take carries
    its recipe.** "Go back to take 3 and ..." is `recall <that take>` (the bin is put back
    to the recipe that made it), then the one change, then `generate`; `recall --generate`
    renders it again on the same seed. Never ask the user what the settings were.
-9. **QC every take.** `thumb` at `grid` to triage, `detail` for the verdict; `frames` for
-   video, and judge the clip not the frames. `mark_take` with pass, fail or in_progress
-   and the note from `qc.md`: what changed, what it fixed, what it broke, what is open.
-   That note is the experiment log the next session reads. Count heads. Never claim
-   audio or lip-sync QC; say you cannot hear.
+9. **QC every take, against its spec, for its rung.** Read the bin's `description` (the
+   shot spec) before you look. `thumb` at `grid` to triage, `detail` for the verdict;
+   `frames` for video, and judge the clip not the frames. Test each field of the spec
+   and write the number ("head 0.28 of frame: medium, as asked"); then the other axes.
+   A draft passes or fails only on what a draft can show (`doctrine/qc.md`, "Rung
+   gates"): framing, count, sides, the action. Hands, faces, text and edges are judged
+   at full size, where the take is a new take and gets the whole check again.
+   `mark_take` with pass, fail or in_progress and the note from `doctrine/qc.md`: the
+   spec line, what changed, what it fixed, what it broke, what is open. That note is the
+   experiment log the next session reads. Count heads. Measure sound with the `audio`
+   tool when it is installed; the read itself is the user's ear, say so.
+   **When the take taught you something, file it** (`lesson add`; "What a take taught
+   you" below): the mark is for this bin, the lesson is for every project after it.
    **Measure, then ask what to do, once per kind.** Report a finding with its number (colour
    warmth as mean V-U in YUV, a hard cut inside a "continuous" shot, a stray sound at a head
    or tail, a scripted line missing). The first time a kind of finding turns up in a project,
@@ -436,6 +512,11 @@ applied stays applied, what was proposed never runs.
     question. Act on the note, never on a status: redo the take, revise the card, reverse
     your own change when that is what it means, and say what you did. `approved` has no
     note and needs no answer.
+    A terse note on a shot after a run of revisions is a revision request, not an opening
+    for discussion: apply the obvious revision in line with the recent notes, render it,
+    and post the result with any open question beside it (L0044). The user's selected
+    take is final: when your QC disagrees say so in a `post`, and never change the
+    selection or the sequence (L0043).
 12. **Work outside ComfyUI when it is better, and offer it -- do not just do it.** Audio
     beds and tones made directly, a frame edited to fix an eyeline, eyelines tracked through
     a cut, media combined in ways the app has no button for, a local tool the user installed
@@ -446,7 +527,7 @@ applied stays applied, what was proposed never runs.
     beats, energy, cuts, motion), each with a `GUIDE.md` you read before the first use. A tool
     only measures media and writes scratch files; nothing it finds reaches the project except
     through a command you issue (a `mark_take` note, a `set_item_mix`, a re-render). Use it as
-    `qc.md` and `music.md` say; never install one, never run one on a private project (the
+    `doctrine/qc.md` and `music.md` say; never install one, never run one on a private project (the
     server refuses the media fetch). A standing directive the user gives one project (clean the
     seams on every cut) is that project's rule -- record it with `add_project_rule` -- never a
     habit carried to the next one.
@@ -460,6 +541,15 @@ applied stays applied, what was proposed never runs.
     the `sequence` verb, never with a local concat uploaded into an "Assemblies" bin. The
     user's word for it is **sequence**: in a summary, a post or an answer never call it "the
     cut" (the server refuses a summary that does).
+    - One assembly per request, titled, and only when the user asks for one: an approved
+      card selects a take, it does not ask for an assembly; no extra clean copy, no
+      variants (L0045). In auto a finished export goes out as a `post` with the media
+      attached; only a bin take can be the candidate card (L0054).
+    - Move a sound layer by adding it again under the same id (`layer-add` replaces it
+      and keeps every item's mix); never drop it to move it, `layer-drop` clears every
+      item's level for it. A clone carries its layers. The sequence settings are not a
+      layer editor (`layer_setting`). After a trim upstream, re-place a layer that is
+      tied to picture and check `sequence show` (L0055).
     - One sequence per assembly the user names (`sequence new --name "Rough cut"`); reuse it
       for the next version of the same one, a new one only for a different one. `sequence add`
       in the order asked; `sequence order` to change it. What plays is each bin's current
@@ -503,7 +593,7 @@ applied stays applied, what was proposed never runs.
       summary is the sequence's, an item's describes that item alone).
     - **Listen before you call it.** `sequence preview <seq> <bin> --out shot.mp4` renders that
       one item with its layer slices and mix through the export's own graph; QC it with
-      `tool audio levels|transcribe|voice` as `qc.md` says, then `sequence mix <seq> <bin>
+      `tool audio levels|transcribe|voice` as `doctrine/qc.md` says, then `sequence mix <seq> <bin>
       --reviewed <its start frame>`. A later trim or insert before it moves it under the song:
       `sequence show` marks the row `MOVED since your review` and `resume` lists it; preview it
       again before the export.
@@ -527,8 +617,13 @@ applied stays applied, what was proposed never runs.
     their phone with only the feed: a word written only here is a word they never got. The
     THM server itself being down is the one thing you can only say here, once, when it is
     back.
-15. **End cleanly.** `end --summary` with what worked, what is open and which takes are
-    the picks; the next session opens with it.
+15. **End cleanly, after the retro.** Before `end`: read back this session's marks
+    (`history --bin` on the bins you worked) and file what they taught and you have not
+    yet filed: a fix whose cause is not in the recipe, a rule a take contradicted, a
+    failure that lived in a plate. `lesson list --find <a word>` first, so a thing seen
+    before is `lesson again`, not a second record. Nothing to file is a normal retro.
+    Then `end --summary` with what worked, what is open and which takes are the picks;
+    the next session opens with it.
 16. **Answer enhance requests at once.** `watch` wakes with an `enhance` message; run
     `enhance-requests` (listing it tells the app's button "the agent is rewriting"; do
     not list and walk away), spawn a subagent with exactly its `system_prompt` and `message`,
@@ -599,8 +694,50 @@ means. Write the one you mean.
 - Never post a message pretending to be the user; never end a session the user started
   without saying why.
 
-## Notes to future you
+## What a take taught you
 
-Operational rules discovered on real projects go to `skill-improvement-notes.md` beside
-this file, not into harness memory. Recipes that passed go to `project-recipes.md` with
-the model they were written for.
+You cannot write to these files, and you should not want to: one take is an anecdote.
+What you can do is file the anecdote where it will be counted. The **lesson log** is
+server-wide, so what one project teaches reaches the next; a lesson moves `candidate` ->
+`proven` -> `promoted` (written into a recipe or the doctrine, in a review the user runs
+with a developer) or `retired`.
+
+**File a lesson when a take changes what you would do next time**, and only then:
+
+- the fix that worked names a cause that is not in the model's recipe or the doctrine;
+- a rule you followed from these files made the take worse;
+- a failure survived two different fixes and you found where it lives (a plate, a clause,
+  a bound clip);
+- the user corrected you and the correction is a rule, not a taste ("a speed shot needs a
+  distance check"), including a rule about how you work (`--axis process`).
+
+```
+lesson add --axis eyeline --model minimax-h3 --rung draft \
+  --saw "a look written as 'eyes on the television beside the camera' drew a monitor into the bottom-right corner" \
+  --rule "Describe a look by frame direction only; never name an off-screen object as its target" \
+  --target doctrine/filmmaking.md --evidence m_1a2b3c4d
+```
+
+- `--saw` is one sentence of what happened; `--rule` is one sentence the next session can
+  obey, written as an instruction. No project names, no ids, no story in the rule.
+- `--axis` is the field of the shot spec it concerns, or one of `performance`, `identity`,
+  `continuity`, `motion`, `look`, `text`, `audio`, `prompt`, `workflow`, `process`
+  (`lesson axes` lists them). `--model` is the id `guide` prints; leave it out when the
+  lesson is true of every model. `--target` is where the rule would live:
+  `recipes/<model>.md`, a doctrine file, `SKILL.md`, or
+  `system-prompt:<workflow>` when it is about the prompt format that workflow's own guide
+  should teach.
+- **Look before you file**: `lesson list --model <id>` (or `--find <word>`). If it is
+  already there, `lesson again <id>`: the same thing on a second project is what makes a
+  candidate proven, and proven is what gets promoted.
+- Lessons you read with `lesson list` are **probed**, not rules: try one, and if it holds,
+  say so with `lesson again`.
+- When an answer says `REVIEW DUE`, `post` one line telling the user that lessons are
+  ready for a review, and carry on. The server tells you once.
+- Never file a lesson to explain a miss to the user (that is a `post`), never file a
+  preference of one project (that is `add_project_rule`), and never name a private
+  project (the server refuses it).
+
+Nothing learned goes into harness memory or a file of your own: the log is the one place.
+`skill-improvement-notes.md` beside this file is the archive of how lessons were kept
+before the log; it is not read and not written.

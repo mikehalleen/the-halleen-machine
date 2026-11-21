@@ -83,7 +83,7 @@ def test_client_drives_session_end_to_end(tmp_path):
 
         marked = agent.command(slug, "mark_take", {"media": take, "status": "pass", "note": "clean"})
         assert marked["change"]["description"].endswith("marked pass")
-        agent.post_message(slug, "first shot landed; moving on")
+        agent.post_message(slug, "first shot landed; moving on", answers=[m["id"] for m in agent.open_notes(slug)])
         feed = agent.feed(slug, since=cursor)
         assert feed["entries"][-1]["message"]["text"] == "first shot landed; moving on"
         ended = agent.end(slug)
@@ -154,7 +154,8 @@ def test_cli_json_output_and_state(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert rc == 1 and "unknown_command" in err
 
-    assert cli.main(["--server", BASE, "--project", slug, "blocker", "need the logo"], transport=send) == 0
+    open_ids = [n["id"] for n in world.client.get(f"/api/projects/{slug}/notes").json()["notes"]]
+    assert cli.main(["--server", BASE, "--project", slug, "blocker", "need the logo", "--answers", *open_ids], transport=send) == 0
     assert world.client.get(f"/api/projects/{slug}").json()["blocker"]["text"] == "need the logo"
     assert cli.main(["--server", BASE, "--project", slug, "end"], transport=send) == 0
     assert cli.load_state(slug).get("session") is None

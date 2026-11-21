@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python thm-agent/hooks/stop_guard.py"
+          }
+        ]
+      }
+    ]
+  }
+}

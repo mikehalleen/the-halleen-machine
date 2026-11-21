@@ -1,0 +1,145 @@
+{
+  "1": {
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "10": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "11": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "12": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "13": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "14": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "15": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "16": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "17": {
+    "inputs": {
+      "image": ""
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "THM-ImageReference"
+    }
+  },
+  "20": {
+    "inputs": {
+      "vae": [
+        "1",
+        0
+      ],
+      "refs_image.ref_image_0": [
+        "10",
+        0
+      ],
+      "refs_image.ref_image_1": [
+        "11",
+        0
+      ],
+      "refs_image.ref_image_2": [
+        "12",
+        0
+      ],
+      "refs_image.ref_image_3": [
+        "13",
+        0
+      ],
+      "refs_image.ref_image_4": [
+        "14",
+        0
+      ],
+      "refs_image.ref_image_5": [
+        "15",
+        0
+      ],
+      "refs_image.ref_image_6": [
+        "16",
+        0
+      ],
+      "refs_image.ref_image_7": [
+        "17",
+        0
+      ],
+      "name": "refmod",
+      "subfolder": "thm",
+      "save": true,
+      "extraction_preset": "identity_encode",
+      "mode": "Full Reference",
+      "concept_type": "identity",
+      "background_retention": 0.0,
+      "ref_resolution": 1024,
+      "pool_h": 16,
+      "pool_w": 16,
+      "latent_frames": 16,
+      "identity": 0,
+      "merge": false,
+      "motion_only": false,
+      "multiplier": 1,
+      "max_tokens": 8192,
+      "budget_policy": "error",
+      "description": ""
+    },
+    "class_type": "MiniMaxH3RefModExtract",
+    "_meta": {
+      "title": "THM-RefModCreate"
+    }
+  }
+}

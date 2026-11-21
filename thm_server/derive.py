@@ -9,6 +9,7 @@ from thm_core import Bin, Capacity, Change, Env, Generation, Media, Message, Pro
 from thm_core.commands import full_quality, is_note, item_duration, item_frames, item_kind, item_media, layer_span_under, open_notes, sequence_fps, trim_dropped
 from thm_core.models import DEFAULT_TAGS, Post, Sequence
 from thm_core.workflow_capabilities import scan_video_workflow_file, scan_workflow_file
+from thm_core.workflow_models import model_for_path, model_label
 from thm_core.workflow_names import (
     DEFAULT_PROJECT_WORKFLOW_FILENAME,
     DEFAULT_VIDEO_WORKFLOW_FILENAME,
@@ -288,6 +289,7 @@ def project_card(store: ProjectStore, project: Project, version: int) -> Project
         agent_session=project.agent_session,
         # a blocker is agent prose about the project; a private project's stays inside it
         blocker=current_blocker(project, store.read_messages(project)) if project.agent_session is not None and not project.private else None,
+        report=current_report(project, store.read_messages(project)) if project.agent_session is not None and not project.private else None,
         pending_changes=pending_changes(store, project) if project.agent_session is not None else 0,
         open_notes=len(open_notes(store, project)),
     )
@@ -314,6 +316,31 @@ def pending_changes(store: ProjectStore, project: Project) -> int:
     )
 
 
+def qc_owed(store: ProjectStore, project: Project) -> list[dict]:
+    """Takes that are in on an open ``generate`` card of the live session and that the agent has
+    not judged (no QC mark, or ``in_progress``): the card shows them as "agent QC pending". The
+    server states this on every answer, so a take landing is never news only the agent's own
+    memory of a job id can catch."""
+    sess = project.agent_session
+    if sess is None or sess.status != "live":
+        return []
+    gens = {g.id: g for g in store.read_generations(project)}
+    out: list[dict] = []
+    for c in store.read_changes(project).values():
+        if c.session != sess.id or c.command != "generate" or not c.generation or c.decision is None or c.decision.status not in OWED_DECISIONS:
+            continue
+        gen = gens.get(c.generation)
+        if gen is None or not gen.outputs:
+            continue
+        for media_id in gen.outputs:
+            media = project.media_by_id.get(media_id)
+            if media is None or (media.qc is not None and not (media.qc.by == "agent" and media.qc.status == "in_progress")):
+                continue
+            b = project.bins_by_id.get(c.target.id) if c.target is not None else None
+            out.append({"media": media_id, "bin": b.id if b else c.target.id if c.target else "", "bin_name": b.name if b else "", "change": c.id, "since": c.ts})
+    return out
+
+
 def session_changes(store: ProjectStore, project: Project) -> int:
     """Everything the current session changed, whatever its status: the bar's ``31 changes``
     link after a session ends is how the transcript is found again."""
@@ -336,8 +363,24 @@ def current_blocker(project: Project, messages: list[Message]) -> Message | None
     return None
 
 
+def current_report(project: Project, messages: list[Message]) -> Message | None:
+    """The session's newest report (the agent stopped, goal reached) while it still waits on the
+    user: not yet on their screen (``report_seen``) and not answered by a note or a decision."""
+    sess = project.agent_session
+    if sess is None or sess.status not in ("live", "waiting"):
+        return None
+    for m in reversed(messages):
+        if m.kind in ("user", "decision"):
+            return None
+        if m.kind == "report" and m.session == sess.id:
+            return None if sess.report_seen == m.id else m
+    return None
+
+
 def project_detail(store: ProjectStore, project: Project, version: int, env: Env) -> ProjectDetail:
-    blocker = current_blocker(project, store.read_messages(project)) if project.agent_session is not None else None
+    messages = store.read_messages(project) if project.agent_session is not None else []
+    blocker = current_blocker(project, messages) if project.agent_session is not None else None
+    report = current_report(project, messages) if project.agent_session is not None else None
     return ProjectDetail(
         schema_version=project.schema_version,
         id=project.id,
@@ -361,6 +404,7 @@ def project_detail(store: ProjectStore, project: Project, version: int, env: Env
         open_notes=len(open_notes(store, project)),
         version=version,
         blocker=blocker,
+        report=report,
         session_changes=session_changes(store, project),
     )
 
@@ -518,11 +562,13 @@ def capacity_out(cap: Capacity) -> CapacityOut:
         found=cap.found,
         image_slots=cap.image_slots,
         video_slots=cap.video_slots,
+        refmod_slots=cap.refmod_slots,
         supports_start_frame=cap.supports_start_frame,
         supports_end_frame=cap.supports_end_frame,
         addresses_by_token=cap.addresses_by_token,
         slot_node_ids=list(cap.slot_node_ids),
         video_slot_node_ids=list(cap.video_slot_node_ids),
+        refmod_slot_node_ids=list(cap.refmod_slot_node_ids),
         supports_draft=cap.supports_draft,
         supports_size=cap.supports_size,
         kind=cap.kind,
@@ -562,11 +608,15 @@ def workflow_info(name: str, workflows_dir) -> WorkflowInfo | None:
     has = getattr(iscan, "has", None) or {}
     has_lora = bool(has.get("lora")) or bool(vscan.lora_high_titles or vscan.lora_low_titles or vscan.lora_single_titles)
     has_negative = bool(has.get("negative_prompt")) or bool(vscan.negative_titles)
+    model = model_for_path(path, wdir)
     return WorkflowInfo(
         name=Path(name).name,
+        model=model,
+        model_label=model_label(model),
         kind=kind,
         image_slots=cap.image_slots,
         video_slots=cap.video_slots,
+        refmod_slots=cap.refmod_slots,
         supports_start_frame=cap.supports_start_frame,
         supports_end_frame=cap.supports_end_frame,
         addresses_by_token=cap.addresses_by_token,
@@ -600,6 +650,7 @@ def bin_detail(project: Project, bin_: Bin, env: Env, workflows_dir) -> BinDetai
         )
     held = newest_first([project.media_by_id[m] for m in bin_.media if m in project.media_by_id])
     selected = effective_selected(project, bin_)
+    refmod = project.media_by_id.get(bin_.refmod) if bin_.refmod else None
     return BinDetail(
         bin=bin_,
         media=held,
@@ -610,4 +661,17 @@ def bin_detail(project: Project, bin_: Bin, env: Env, workflows_dir) -> BinDetai
         kind=bin_kind(bin_, env),
         project_slug=project.slug,
         project_name=project.name,
+        refmod=refmod,
+        refmod_stale=refmod_stale(project, bin_, refmod),
+        refmod_possible=env.refmods_dir is not None and bool(env.refmod_builders()),
     )
+
+
+def refmod_stale(project: Project, bin_: Bin, refmod: Media | None) -> bool:
+    """The RefMod was built from a different set of images than the gallery holds now (one
+    added, one deleted): the chip says so and offers a rebuild. A RefMod with no recorded
+    sources (made elsewhere) is never called stale."""
+    if refmod is None or refmod.sources is None:
+        return False
+    images = [m for m in bin_.media if (md := project.media_by_id.get(m)) is not None and md.type == "image"]
+    return set(images) != set(refmod.sources)

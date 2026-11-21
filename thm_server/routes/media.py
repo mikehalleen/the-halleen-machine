@@ -138,6 +138,9 @@ async def list_media(
         base = list(project.media_by_id.values())
     if type:
         base = [m for m in base if m.type == type]
+    else:
+        # a RefMod is a bin's latent, not browsable media: it is listed only when asked for by type
+        base = [m for m in base if m.type != "refmod"]
     base = newest_first(base)  # the picker and the session refs read newest first, same as every media list
     try:
         offset = max(0, int(cursor)) if cursor else 0

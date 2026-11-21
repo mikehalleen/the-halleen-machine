@@ -204,7 +204,7 @@ def test_mode_sessions_and_watch_across_projects(tmp_path, capsys):
         _user_post(http, slug, "start_session", {"notes": "go"})
         rc = cli.main(["--server", BASE, "--json", "watch", "--poll", "0", "--timeout", "1"], transport=send)
         woke = json.loads(capsys.readouterr().out)
-        assert rc == 0 and woke == {"slug": slug, "why": "session waiting", "messages": []}
+        assert rc == 0 and woke == {"slug": slug, "why": "session waiting", "messages": [], "projects": [{"slug": slug, "why": "session waiting", "messages": []}]}
 
         agent = ThmClient(BASE, transport=send)
         agent.connect(slug, "claude-code")
@@ -214,7 +214,7 @@ def test_mode_sessions_and_watch_across_projects(tmp_path, capsys):
         rc = cli.main(["--server", BASE, "--project", slug, "mode", "image_review", "--requested"], transport=send)
         assert rc == 0 and "session mode media cards" in capsys.readouterr().out
         rc = cli.main(["--server", BASE, "sessions"], transport=send)
-        assert rc == 0 and "mode=image_review" in capsys.readouterr().out
+        assert rc == 0 and "mode=media cards" in capsys.readouterr().out
 
         # the kickoff note was read, not dealt with: it is still owed, so the watch hands it back
         woke = ThmClient(BASE, transport=send).wait_for_any({slug: cli.load_state(slug)["cursor"]}, poll_s=0, timeout_s=0, sleep=lambda s: None)
@@ -260,7 +260,7 @@ def test_watch_wakes_on_a_live_session_whose_agent_is_gone(tmp_path, capsys):
         cli.save_state(slug, session=None)
         rc = cli.main(["--server", BASE, "--json", "watch", "--poll", "0", "--timeout", "1"], transport=send)
         woke = json.loads(capsys.readouterr().out)
-        assert rc == 0 and woke == {"slug": slug, "why": "agent gone", "session": agent.session, "messages": []}
+        assert rc == 0 and woke["why"] == "agent gone" and woke["session"] == agent.session and woke["slug"] == slug and len(woke["projects"]) == 1
         # connecting again takes the session over and is a sign of life: nothing is gone
         ThmClient(BASE, transport=send).connect(slug, "claude-code")
         rc = cli.main(["--server", BASE, "sessions"], transport=send)
@@ -294,7 +294,7 @@ def test_auto_session_end_to_end_owes_no_click(tmp_path):
         assert agent.project(slug)["pending_changes"] == 0
         picked = agent.command(slug, "set_bin_field", {"bin": world.video, "field": "selected", "value": gen["outputs"][0], "card": True})
         assert picked["change"] is None or picked["change"]["decision"] is None  # a no-op if it already led; never a card in auto
-        agent.post_message(slug, "done: take 1 is the pick", attachments=gen["outputs"])
+        agent.post_message(slug, "done: take 1 is the pick", attachments=gen["outputs"], answers=[m["id"] for m in agent.open_notes(slug)])
         assert agent.feed(slug)["entries"][-1]["message"]["text"].startswith("done:")
 
 
@@ -573,3 +573,75 @@ def test_after_a_restart_the_owner_gets_its_session_back(tmp_path, capsys):
         http.app.state.thm.agent_activity[slug].sessions.clear()
         other.project(slug)
         assert agent_activity.gone(http.app.state.thm, slug, http.app.state.thm.registry.get(slug).agent_session)
+
+
+def test_an_open_note_wakes_the_watch_once_then_a_new_one_wakes_it_again(tmp_path, capsys):
+    """Open notes are the to-do list, not an alarm: a watch that returns on them every poll
+    stops being a wait. Once handed back (and recorded in the state file), the same open notes
+    block; a note landing while they are open wakes the watch, with the open ids as a reminder."""
+    world = seeded_world(tmp_path)
+    with TestClient(_app(world, tmp_path, varying_launcher())) as http:
+        send = _transport(http)
+        slug = world.slug
+        _user_post(http, slug, "start_session", {"notes": "go"})
+        agent = ThmClient(BASE, transport=send)
+        agent.connect(slug, "claude-code")
+        cli.save_state(slug, session=agent.session, cursor=agent.inbox(slug)[1])
+        # first watch: the kickoff note is open and never handed back: it wakes
+        rc = cli.main(["--server", BASE, "--json", "--project", slug, "watch", "--poll", "0", "--timeout", "1"], transport=send)
+        woke = json.loads(capsys.readouterr().out)
+        kickoff = woke["messages"][0]["id"]
+        assert rc == 0 and woke["messages"][0]["open"] and woke["open_notes"] == [kickoff]
+        assert cli.notes_seen(slug) == {kickoff}
+        # the same open note again: the watch blocks (a quiet return)
+        rc = cli.main(["--server", BASE, "--json", "--project", slug, "watch", "--poll", "0", "--timeout", "0.2"], transport=send)
+        assert rc == 0 and json.loads(capsys.readouterr().out)["why"] == "quiet"
+        rc = cli.main(["--server", BASE, "--json", "watch", "--poll", "0", "--timeout", "0.2"], transport=send)
+        assert rc == 0 and json.loads(capsys.readouterr().out)["why"] == "quiet"
+        # a new note while the first is still open: wakes, with the open one as a reminder
+        _user_post(http, slug, "post_message", {"text": "also try dusk", "kind": "user"})
+        rc = cli.main(["--server", BASE, "--project", slug, "watch", "--poll", "0", "--timeout", "1"], transport=send)
+        out = capsys.readouterr().out
+        assert rc == 0 and "also try dusk" in out and f"still open, each a task (answer them): {kickoff}" in out
+        # every user line names its id (the id is what answer and any poller key on)
+        new_id = [m["id"] for m in agent.open_notes(slug) if m["text"] == "also try dusk"][0]
+        assert f"user     {new_id} also try dusk" in out
+        # reading the inbox records the new note as seen too; nothing wakes the watch now
+        rc = cli.main(["--server", BASE, "--project", slug, "inbox"], transport=send)
+        assert rc == 0 and f"user     {new_id} also try dusk" in capsys.readouterr().out and cli.notes_seen(slug) == {kickoff, new_id}
+        rc = cli.main(["--server", BASE, "--json", "--project", slug, "watch", "--poll", "0", "--timeout", "0.2"], transport=send)
+        assert rc == 0 and json.loads(capsys.readouterr().out)["why"] == "quiet"
+        # answered: notes drops it from the seen set as well
+        agent.inbox(slug)  # answer carries the cursor: read first
+        agent.answer_notes(slug, [kickoff, new_id], "both queued")
+        rc = cli.main(["--server", BASE, "--project", slug, "notes"], transport=send)
+        assert rc == 0 and cli.notes_seen(slug) == set()
+
+
+def test_watch_reports_every_project_with_news(tmp_path, capsys):
+    """Two projects, both with a fresh note: one wake names both, each with its own next step,
+    so the second project's note is not hidden until the first is read."""
+    world = seeded_world(tmp_path)
+    with TestClient(_app(world, tmp_path, varying_launcher())) as http:
+        send = _transport(http)
+        first = world.slug
+        r = http.post("/api/projects", json={"name": "Second Reel"})
+        assert r.status_code == 201, r.text
+        second = r.json()["slug"]
+        for slug in (first, second):
+            _user_post(http, slug, "start_session", {"notes": "go"})
+            agent = ThmClient(BASE, transport=send)
+            agent.connect(slug, "claude-code")
+            cli.save_state(slug, session=agent.session, cursor=agent.inbox(slug)[1])
+            agent.answer_notes(slug, [m["id"] for m in agent.open_notes(slug)], "read")
+        _user_post(http, first, "post_message", {"text": "wider on the first", "kind": "user"})
+        _user_post(http, second, "post_message", {"text": "tighter on the second", "kind": "user"})
+        rc = cli.main(["--server", BASE, "--json", "watch", "--poll", "0", "--timeout", "1"], transport=send)
+        woke = json.loads(capsys.readouterr().out)
+        assert rc == 0 and {p["slug"] for p in woke["projects"]} == {first, second}
+        assert all(p["why"] == "1 new item(s)" for p in woke["projects"])
+        assert woke["slug"] == woke["projects"][0]["slug"] and woke["messages"] == woke["projects"][0]["messages"]
+        rc = cli.main(["--server", BASE, "watch", "--poll", "0", "--timeout", "1"], transport=send)
+        out = capsys.readouterr().out
+        assert rc == 0 and "wider on the first" in out and "tighter on the second" in out
+        assert f"next: --project {first} inbox" in out and f"next: --project {second} inbox" in out

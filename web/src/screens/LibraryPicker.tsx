@@ -146,9 +146,13 @@ export function LibraryPicker({ slug, title, activeBin, initialType, onPick, onN
         </div>
         {!media.isLoading && list.length === 0 && (
           <div className="lib-empty">
-            {narrowing ? "nothing matches this filter" : "nothing here yet"}
+            {narrowing ? "nothing matches this filter" : initialType === "refmod" ? "no RefMod in this project yet" : "nothing here yet"}
             <div className="lib-empty-sub">
-              {narrowing ? "the filter is remembered across bins until you change it" : "upload, or make a new bin and generate — its current take comes back here as the reference"}
+              {narrowing
+                ? "the filter is remembered across bins until you change it"
+                : initialType === "refmod"
+                  ? "open the bin whose images make the character and tap ◈ Build RefMod in its gallery; it comes back here"
+                  : "upload, or make a new bin and generate — its current take comes back here as the reference"}
             </div>
             {narrowing && (
               <button type="button" className="chip" onClick={() => narrow(ANY)}>
@@ -163,9 +167,11 @@ export function LibraryPicker({ slug, title, activeBin, initialType, onPick, onN
             return (
               <div key={m.id} className="lib-tile">
                 <MediaThumb slug={slug} id={m.id} type={m.type} duration={m.duration_s} size={80} ratio={ratioOf(m)} onClick={() => onPick(m.id, binOf(m.id))} />
-                <button type="button" className="lib-tile-view" aria-label="Open full size" title="open full size" onClick={() => viewer.open(slug, m.id)}>
-                  ⤢
-                </button>
+                {m.type !== "refmod" && (
+                  <button type="button" className="lib-tile-view" aria-label="Open full size" title="open full size" onClick={() => viewer.open(slug, m.id)}>
+                    ⤢
+                  </button>
+                )}
                 {bin ? (
                   <EditableTitle className="lib-tile-name" value={bin.name} onSave={(name) => renameBin(bin.id, name)} ariaLabel="Bin name" />
                 ) : (
@@ -180,7 +186,11 @@ export function LibraryPicker({ slug, title, activeBin, initialType, onPick, onN
             {media.isFetchingNextPage ? "loading…" : `Load more (${media.data?.pages[0]?.total ?? 0} in the library)`}
           </button>
         )}
-        <Hint>tap a media to use it as the reference · ⤢ views it full size · tap a name to rename its bin · references take their bin's name and file type — @rail-dawn.png in prompts</Hint>
+        {initialType === "refmod" ? (
+          <Hint>tap a RefMod to bind it · a bin's RefMod is built from its gallery on the bin screen (◈ Build RefMod) · it has no prompt token: name the character in the prompt (@mara.refmod reads as the bin's name)</Hint>
+        ) : (
+          <Hint>tap a media to use it as the reference · ⤢ views it full size · tap a name to rename its bin · references take their bin's name and file type — @rail-dawn.png in prompts</Hint>
+        )}
       </div>
       {uploadOpen && (
         <UploadSheet

@@ -29,6 +29,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))  # `python thm_runner/supervisor.py` puts thm_runner/ first, not the repo root
+from thm_runner import relay  # noqa: E402
 SKILL = ROOT / "thm-agent" / "skill" / "thm-agent" / "SKILL.md"
 PID_FILE = HERE / "agent.pid"
 OWN_PID_FILE = HERE / "supervisor.pid"
@@ -59,11 +62,12 @@ DISALLOWED_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
 PROMPT = (
     "You are the THM agent for this server, started by the supervisor; there is no other agent. "
     "Your standing instructions are the thm-agent skill in the system prompt (its sibling files are "
-    "under thm-agent/skill/thm-agent/: read them when the skill says to). The CLI is "
+    "under thm-agent/skill/thm-agent/ -- doctrine/, recipes/<model>.md and the procedures: read them when the skill says to). The CLI is "
     "`{py} thm-agent/cli.py --server {server} ...`. Start with `sessions`, connect to every session "
-    "that is waiting or whose agent is gone, read each project's inbox and notes, do the work owed, "
-    "then `watch` with no --project. A quiet return from watch is not an event: run it again at "
-    "once, forever. Never exit, never ask whether to keep going, never write to the THM code."
+    "that is waiting or whose agent is gone, read each project's inbox and notes, do the work owed. "
+    "You do not watch: the supervisor delivers every new note, decision, mode change and finished render "
+    "to you as a `THM EVENT` message, between your turns. When nothing is owed, end the turn; the next event wakes you. "
+    "Never ask whether to keep going, never write to the THM code."
 )
 
 
@@ -98,10 +102,10 @@ def claude_exe(explicit: str | None) -> str:
 
 
 def child_command(args, server: str) -> list[str]:
-    py = PY.as_posix() if PY.is_file() else "python"
     cmd = [
         claude_exe(args.claude),
-        "-p", PROMPT.format(py=py, server=server),
+        "-p",
+        "--input-format", "stream-json",  # the prompt and every later event arrive on stdin (relay.py)
         "--permission-mode", "dontAsk",
         "--allowedTools", *ALLOWED_TOOLS,
         "--disallowedTools", *DISALLOWED_TOOLS,
@@ -122,9 +126,22 @@ def start_child(args, server: str) -> tuple[subprocess.Popen, Path]:
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
     out = open(log_path, "ab")
     proc = subprocess.Popen(
-        child_command(args, server), cwd=str(ROOT), stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        child_command(args, server), cwd=str(ROOT), stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.PIPE,
         env=env, creationflags=flags,
     )
+    py = PY.as_posix() if PY.is_file() else "python"
+    try:
+        proc.stdin.write(relay.user_turn(PROMPT.format(py=py, server=server)))
+        proc.stdin.flush()
+    except OSError:
+        pass  # the child died at once; the main loop sees the exit and restarts it
+    # the relay lives and dies with this child; a replacement child gets a fresh one that
+    # announces every note still open
+    threading.Thread(
+        target=relay.run_relay,
+        args=(server, lambda b: (proc.stdin.write(b), proc.stdin.flush()), lambda: proc.poll() is not None),
+        name="thm-relay", daemon=True,
+    ).start()
     PID_FILE.write_text(str(proc.pid), encoding="utf-8")
     log(f"agent started (pid {proc.pid}) -> {log_path.name}")
     return proc, log_path

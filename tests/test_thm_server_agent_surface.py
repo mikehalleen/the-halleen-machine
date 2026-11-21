@@ -224,6 +224,9 @@ def test_plan_session_only_proposes_the_brief_and_stays_plan_on_approval(tmp_pat
     r = _agent(world, "post_message", {"text": "here is the plan", "kind": "agent"}, session)
     assert r.status_code == 409 and r.json()["code"] == "inbox_cursor_required", r.text
     r = _agent(world, "post_message", {"text": "here is the plan", "kind": "agent"}, session, **{"X-THM-Inbox-Cursor": _cursor(world)})
+    assert r.status_code == 409 and r.json()["code"] == "notes_open", r.text  # the kickoff note is still open: the post must answer it
+    open_ids = [n["id"] for n in world.client.get(f"{base}/notes").json()["notes"]]
+    r = _agent(world, "post_message", {"text": "here is the plan", "kind": "agent", "answers": open_ids}, session, **{"X-THM-Inbox-Cursor": _cursor(world)})
     assert r.status_code == 200, r.text
     r = _agent(world, "set_project_settings", {"brief": "two bins: mara portrait, rail wide"}, session)
     assert r.status_code == 409 and r.json()["code"] == "plan_mode"
@@ -286,7 +289,7 @@ def test_server_wide_agent_status_from_any_agent_call(tmp_path):
     from thm_server import agent_activity
 
     world = seeded_world(tmp_path)
-    assert world.client.get("/api/agent/status").json() == {"available": False, "seen": None, "idle_s": None}
+    assert world.client.get("/api/agent/status").json() == {"available": False, "seen": None, "idle_s": None, "listening_s": None}
     world.client.get("/api/projects")  # the browser polling is not an agent
     assert world.client.get("/api/agent/status").json()["available"] is False
 

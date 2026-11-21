@@ -241,7 +241,11 @@ def test_blocker_promotes_project_detail_until_answered(tmp_path):
     world = seeded_world(tmp_path)
     base = _base(world)
     _go_live(world)
-    r = world.client.post(f"{base}/commands/post_message", json={"text": "need the logo file", "kind": "blocker"}, headers={**AGENT, "X-THM-Inbox-Cursor": _cursor(world)})
+
+    def open_ids():
+        return [n["id"] for n in world.client.get(f"{base}/notes").json()["notes"]]
+
+    r = world.client.post(f"{base}/commands/post_message", json={"text": "need the logo file", "kind": "blocker", "answers": open_ids()}, headers={**AGENT, "X-THM-Inbox-Cursor": _cursor(world)})
     assert r.status_code == 200, r.text
     blocker_id = r.json()["messages"][0]["id"]
     detail = world.client.get(base).json()
@@ -253,7 +257,7 @@ def test_blocker_promotes_project_detail_until_answered(tmp_path):
     # the user's note is unread: a post over it is refused with the note; read, then post
     r = world.client.post(f"{base}/commands/post_message", json={"text": "still stuck", "kind": "blocker"}, headers={**AGENT, "X-THM-Inbox-Cursor": "0"})
     assert r.status_code == 409 and r.json()["code"] == "inbox_behind" and r.json()["extra"]["messages"][-1]["text"] == "uploading it now", r.text
-    world.client.post(f"{base}/commands/post_message", json={"text": "still stuck", "kind": "blocker"}, headers={**AGENT, "X-THM-Inbox-Cursor": _cursor(world)})
+    world.client.post(f"{base}/commands/post_message", json={"text": "still stuck", "kind": "blocker", "answers": open_ids()}, headers={**AGENT, "X-THM-Inbox-Cursor": _cursor(world)})
     assert world.client.get(base).json()["blocker"]["text"] == "still stuck"
     world.client.post(f"{base}/commands/end_session", json={})
     assert world.client.get(base).json()["blocker"] is None

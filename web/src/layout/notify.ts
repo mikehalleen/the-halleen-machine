@@ -105,7 +105,7 @@ export function notifyJob(ctx: NotifyContext, job: JobOut) {
   }
 }
 
-/** A feed line arrived: a card owing a verdict, or a blocker from the agent. */
+/** A feed line arrived: a card owing a verdict, a blocker from the agent, or its report. */
 export function notifyFeed(ctx: NotifyContext, entry: FeedEntry) {
   if (!allowed(ctx)) return;
   const project = ctx.project?.name ?? ctx.slug;
@@ -123,5 +123,8 @@ export function notifyFeed(ctx: NotifyContext, entry: FeedEntry) {
   }
   if (entry.message.kind === "blocker") {
     show(`agent — ${project}`, entry.message.text, { tag: `msg:${entry.message.id}`, url: `/p/${encodeURIComponent(ctx.slug)}` });
+  }
+  if (entry.message.kind === "report") {
+    show(`agent — goal reached · ${project}`, entry.message.text, { tag: `msg:${entry.message.id}`, url: `/p/${encodeURIComponent(ctx.slug)}` });
   }
 }

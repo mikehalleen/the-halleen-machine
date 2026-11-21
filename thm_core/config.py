@@ -40,6 +40,9 @@ class CoreSettings:
     projects_dir: Path = REPO_ROOT / "projects"
     workflows_dir: Path = REPO_ROOT / "workflows"
     loras_dir: Path | None = None  # [paths] loras: ComfyUI's models/loras, listed for the LoRA picker
+    # [paths] refmods: ComfyUI's models/refmods, where a RefMod build saves and the loader looks.
+    # Unset, it follows ``[comfyui] install_path``; with neither, no RefMod can be built.
+    refmods_dir: Path | None = None
     backups: BackupSettings = field(default_factory=BackupSettings)
     comfy: ComfySettings = field(default_factory=ComfySettings)
 
@@ -71,6 +74,12 @@ def load_core_settings(path: str | Path | None = None, *, repo_root: Path = REPO
     if loras:
         lp = Path(loras)
         settings.loras_dir = lp if lp.is_absolute() else (repo_root / lp).resolve()
+    refmods = str(paths.get("refmods") or "").strip()
+    if refmods:
+        rp = Path(refmods)
+        settings.refmods_dir = rp if rp.is_absolute() else (repo_root / rp).resolve()
+    elif settings.comfy.install_path:
+        settings.refmods_dir = Path(settings.comfy.install_path) / "models" / "refmods"
     settings.backups = BackupSettings(
         retention_count=int(backups.get("retention", settings.backups.retention_count)),
         throttle_seconds=float(backups.get("throttle_seconds", settings.backups.throttle_seconds)),

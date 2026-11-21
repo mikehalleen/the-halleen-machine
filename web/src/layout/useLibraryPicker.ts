@@ -22,7 +22,7 @@ export function useLibraryPicker() {
   const raw = params.get(PICKER_PARAM);
   const target: PickerTarget | null = raw === "doc" || raw === "creator" ? raw : null;
   const wantRaw = params.get(PICKER_TYPE_PARAM);
-  const want: MediaType | null = wantRaw === "image" || wantRaw === "video" ? wantRaw : null;
+  const want: MediaType | null = wantRaw === "image" || wantRaw === "video" || wantRaw === "refmod" ? wantRaw : null;
 
   const openPicker = useCallback(
     (t: PickerTarget, type?: MediaType) => {

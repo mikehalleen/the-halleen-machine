@@ -110,12 +110,23 @@ class ProjectCard(BaseModel):
     # the harness closed without ``end``. The bar says so, and the next agent connects to it
     agent_gone: bool = False
     blocker: Message | None = None
+    # the agent stopped with its goal reached and the user has not seen it yet: waits like a blocker
+    report: Message | None = None
     pending_changes: int = 0
     # the user's notes the agent has not accounted for yet: work owed, so its watch does not block
     open_notes: int = 0
     # live generations in this server process, so the project list shows which are busy
     generating: int = 0
     generating_job: "JobOut | None" = None  # the running one, else the first queued: for its phase and step count
+    # every live generation's ``estimate_s`` summed (generating_job's included), and how many
+    # live ones have none: the bar's time-to-done across every project
+    generating_estimate_s: float = 0.0
+    generating_unestimated: int = 0
+    # renders the agent means to send next and has not queued (``set_render_plan``): how many,
+    # their estimates summed, and how many have none. The GPU is not free until these are done too
+    planned: int = 0
+    planned_estimate_s: float = 0.0
+    planned_unestimated: int = 0
     held: int = 0  # generations saved for later: the bar sums these into the machine's one queue
 
 
@@ -312,6 +323,8 @@ class ProjectDetail(BaseModel):
     open_notes: int = 0  # the user's notes the live session has not accounted for yet
     version: int
     blocker: Message | None = None
+    # the agent stopped with its goal reached and the user has not seen it yet: waits like a blocker
+    report: Message | None = None
     session_changes: int = 0  # every change the current session made, for the bar's "31 changes" after it ends
 
 
@@ -319,16 +332,19 @@ class CapacityOut(BaseModel):
     found: bool
     image_slots: int
     video_slots: int
+    # MiniMax H3 RefMod slots (a THM-RefMods loader): a bin's RefMod binds here, by name
+    refmod_slots: int = 0
     supports_start_frame: bool
     supports_end_frame: bool
     addresses_by_token: bool
     slot_node_ids: list[str]
     video_slot_node_ids: list[str]
+    refmod_slot_node_ids: list[str] = Field(default_factory=list)
     # a THM-IsDraft switch: the workflow has a draft setting, and the Generate bar offers Draft
     supports_draft: bool = False
     # a canvas THM sets: the Generate bar offers quarter size (video)
     supports_size: bool = False
-    kind: Literal["image", "video"] = "image"
+    kind: Literal["image", "video", "refmod"] = "image"
     error: str | None = None
 
 
@@ -370,6 +386,9 @@ class WorkflowImportIn(BaseModel):
     tags: dict[str, str] = {}
     untag: list[str] = []
     system_prompt: str | None = None
+    # the model this workflow drives, when the graph does not say (thm_core.workflow_models);
+    # recorded against the graph's signature so it follows a rename
+    model: str | None = None
     keep_builtin_enhancer: bool = False
     lora_marker: bool = True
     dry_run: bool = False
@@ -390,13 +409,29 @@ class WorkflowImportOut(BaseModel):
     notes: list[str] = []
     capabilities: dict = {}
     has_ui: bool = False
+    model: str | None = None  # the model id the agent's recipes and lessons are keyed by
+
+
+class WorkflowModelIn(BaseModel):
+    """Say which model a workflow drives (``null`` forgets the override and reads the graph again)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str | None = None
 
 
 class WorkflowInfo(BaseModel):
     name: str
-    kind: Literal["image", "video"]
+    # the model inside the graph (minimax-h3, ltx-2.5): what the agent's recipes and lessons are
+    # keyed by, so a renamed file keeps its craft. None when nothing in the graph is recognised
+    model: str | None = None
+    model_label: str | None = None
+    # ``refmod``: a RefMod builder (workflows_refmod/), a tool the bin screen's Build RefMod runs,
+    # never a bin's own workflow
+    kind: Literal["image", "video", "refmod"]
     image_slots: int
     video_slots: int
+    refmod_slots: int = 0  # the workflow takes a bin's RefMod as a reference (MiniMax H3)
     supports_start_frame: bool
     supports_end_frame: bool
     addresses_by_token: bool
@@ -475,6 +510,9 @@ class JobOut(BaseModel):
     job: str
     slug: str
     bin: str
+    # what the generation makes: a take (image, video) or the bin's RefMod (``refmod``), which
+    # the bin screen shows on its RefMod chip rather than as a pending take
+    kind: Literal["image", "video", "refmod"] = "image"
     status: JobStatus
     progress: float | None = None
     task: str | None = None
@@ -485,6 +523,9 @@ class JobOut(BaseModel):
     # how long ComfyUI ran the prompt, by its own clock: the render alone, not the wait in its
     # queue nor THM's landing. Known once the job is done; None while live and on a failure.
     exec_seconds: float | None = None
+    # what ComfyUI should spend on it, from renders like it (``thm_server.estimates``): the same
+    # clock as ``exec_seconds``. None until a render of its profile has landed somewhere
+    estimate_s: float | None = None
     # live ComfyUI progress while running (all None before the runner reports any)
     phase: str | None = None
     step: int | None = None
@@ -542,6 +583,11 @@ class BinDetail(BaseModel):
     project_slug: str
     project_name: str
     active_jobs: list[JobOut] = []  # every live render on this bin, oldest first
+    # the bin's RefMod (``bin.refmod``), with whether the gallery's images have changed since
+    # it was built; ``refmod_possible`` says a builder exists and the server has a refmods root
+    refmod: Media | None = None
+    refmod_stale: bool = False
+    refmod_possible: bool = False
 
 
 class SeenOut(BaseModel):
@@ -590,6 +636,9 @@ class CommandResultOut(BaseModel):
     sequence: str | None = None  # the sequence the command made (create_sequence, clone_sequence)
     post: str | None = None  # the post the command made (create_post)
     mode: str | None = None  # the session mode after the command (``mode_token``)
+    rules: str | None = None  # what that mode and the drafts switch mean now (``mode_rules``)
+    pending_cards: int | None = None  # cards the user still owes a verdict on (``pending_changes``)
+    qc_owed: list[dict[str, Any]] = Field(default_factory=list)  # takes in on open cards the agent has not judged (``derive.qc_owed``)
 
 
 class ClosePendingOut(BaseModel):
@@ -602,6 +651,9 @@ class InboxOut(BaseModel):
     messages: list[Message]
     cursor: int
     mode: str | None = None  # the session mode now (``mode_token``): the agent re-plans when it moved
+    rules: str | None = None  # what that mode and the drafts switch mean now (``mode_rules``)
+    pending_cards: int | None = None  # cards the user still owes a verdict on (``pending_changes``)
+    qc_owed: list[dict[str, Any]] = Field(default_factory=list)  # takes in on open cards the agent has not judged (``derive.qc_owed``)
 
 
 class InterruptedOut(BaseModel):
@@ -779,6 +831,7 @@ class AgentStatusOut(BaseModel):
     available: bool
     seen: str | None = None
     idle_s: float | None = None
+    listening_s: float | None = None  # seconds since a stream / watch last polled for notes; None = never since this server started
 
 
 class HealthOut(BaseModel):

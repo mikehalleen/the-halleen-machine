@@ -431,8 +431,9 @@ def test_loras_ride_the_submitted_prompt_as_tags(world):
     store, p, env = world
     s = add_bin(p, "Image 1", "img.json")
     r = execute(store, p, SetBinField(bin=s, field="name", value=" Opening "), USER, env=env)
-    assert p.bins_by_id[s].name == "Opening" and r.change.description == "Image 1 renamed to Opening"
-    assert r.change.target.type == "bin"
+    # the handle base follows the title, so the change is the project's even with nothing referencing it
+    assert p.bins_by_id[s].name == "Opening" and r.change.description == "Image 1 renamed to Opening (handle @image-1 is now @opening)"
+    assert r.change.target.type == "project" and p.bins_by_id[s].slug == "opening"
     execute(store, p, SetBinField(bin=s, field="name", value="Image 1"), USER, env=env)
     execute(store, p, SetBinField(bin=s, field="prompt", value="a cat"), USER, env=env)
     r = execute(
@@ -560,15 +561,32 @@ def test_rename_rewrites_referencing_bins_in_one_change(world):
     s = add_bin(p, "Image 1", "img.json")
     execute(store, p, BindReference(bin=s, media=m), USER, env=env)
     p.bins_by_id[s].prompt = "@mara.png waits"
-    # a retitle is the bin's own: no handle, no prompt anywhere moves
+    # a retitle moves the handle with it: every bin that said @mara.png now says @mara-vane.png,
+    # and the rewrite is one project-wide change
     r = execute(store, p, SetBinField(bin=mara, field="name", value="Mara Vane"), USER, env=env)
-    assert r.change.description == "Mara renamed to Mara Vane" and r.change.target.type == "bin"
-    assert p.bins_by_id[mara].slug == "mara" and p.bins_by_id[s].prompt == "@mara.png waits"
-    # the handle itself is the user's to change, and that rewrite is one project-wide change
-    r = execute(store, p, SetBinField(bin=mara, field="slug", value="mara-vane"), USER, env=env)
-    assert r.change.description == "Mara Vane - handle @mara is now @mara-vane (1 bin references it)"
-    assert p.bins_by_id[s].prompt == "@mara-vane.png waits"
+    assert r.change.description == "Mara renamed to Mara Vane (handle @mara is now @mara-vane, 1 bin references it)"
     assert r.change.target.type == "project" and "bins_by_id" in r.change.after
+    assert p.bins_by_id[mara].slug == "mara-vane" and p.bins_by_id[s].prompt == "@mara-vane.png waits"
+    assert p.bins_by_id[s].references[0].handle == "mara-vane.png"
+    # a retitle that slugs the same (case, spacing) is a title change alone
+    r = execute(store, p, SetBinField(bin=mara, field="name", value="MARA VANE"), USER, env=env)
+    assert r.change.description == "Mara Vane renamed to MARA VANE" and r.change.target.type == "bin"
+    # a title another bin's slug already spells gets the next free base
+    other = CreateBin(bin_name="Vera")
+    execute(store, p, other, USER, env=env)
+    execute(store, p, SetBinField(bin=other._created, field="name", value="Mara Vane"), USER, env=env)
+    assert p.bins_by_id[other._created].slug == "mara-vane-2" and p.bins_by_id[mara].slug == "mara-vane"
+    # a shot's handle is its number: retitling it moves nothing
+    shot = CreateBin(bin_name="he agrees", shot=True)
+    execute(store, p, shot, USER, env=env)
+    r = execute(store, p, SetBinField(bin=shot._created, field="name", value="she agrees"), USER, env=env)
+    assert r.change.target.type == "bin" and p.bins_by_id[shot._created].slug.startswith("shot-")
+    # the handle alone is still settable, and that is the user's
+    r = execute(store, p, SetBinField(bin=mara, field="slug", value="mara"), USER, env=env)
+    assert r.change.description == "MARA VANE - handle @mara-vane is now @mara (1 bin references it)"
+    assert p.bins_by_id[s].prompt == "@mara.png waits"
+    assert r.change.target.type == "project" and "bins_by_id" in r.change.after
+    execute(store, p, SetBinField(bin=mara, field="name", value="Mara Vane"), USER, env=env)
     with pytest.raises(CommandRefused) as exc:
         SetBinField(bin=mara, field="slug", value="x").check(p, AGENT, env)
     assert exc.value.code == "wrong_actor"

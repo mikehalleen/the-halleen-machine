@@ -30,7 +30,8 @@ from .media import adopt_media, ensure_thumbnails, media_type_for
 from .models import Bin, Generation, GenerationStatus, Kind, Media, MediaOrigin, Project, stamp_take
 from .workflow_names import resolve_curated_workflow
 
-SCRIPT_BY_KIND = {"image": "run_images.py", "video": "run_video.py"}
+# a RefMod build is a stills graph with an extractor on the end: the image runner drives it
+SCRIPT_BY_KIND = {"image": "run_images.py", "video": "run_video.py", "refmod": "run_images.py"}
 RUNNER_STATUS_MAP: dict[str, GenerationStatus] = {"running": "running", "completed": "done", "failed": "failed"}
 JOBS_DIR = "jobs"
 
@@ -244,6 +245,8 @@ def land_outputs(project: Project, bin_: Bin, gen: Generation, outputs: list[dic
     Thumbnails are best-effort.
     """
     paths, warnings = filter_outputs(gen.kind, outputs)
+    if gen.kind == "refmod":
+        return _land_refmod(project, bin_, gen, paths, warnings, now=now)
     # a bin with no winner yet takes its first take as the winner; after that a take is chosen
     had_winner = bool(bin_.selected and bin_.selected in bin_.media)
     landed: list[Media] = []
@@ -284,6 +287,66 @@ def land_outputs(project: Project, bin_: Bin, gen: Generation, outputs: list[dic
     if warnings:
         gen.warnings = list(gen.warnings) + [{"kind": "landing", "handle": "", "detail": w} for w in warnings]
     return landed, warnings
+
+
+def _land_refmod(project: Project, bin_: Bin, gen: Generation, paths: list[str], warnings: list[str], *, now: str | None) -> tuple[list[Media], list[str]]:
+    """A RefMod build landed: the file becomes the bin's one RefMod (``bin.refmod``), never a
+    take. A rebuild updates the record the bin already has in place (path, hash, tokens, sources,
+    origin) so every reference bound to it keeps pointing at the same media: the same file when
+    the bin's slug is unchanged, a new file (the old one removed) when the bin was renamed since;
+    a first build mints the record. The gallery, the winner and the new markers are untouched."""
+    from .media import probe_refmod, sha256_file
+
+    ts = now or utc_now()
+    if not paths:
+        gen.status = "failed"
+        warnings.append("no RefMod file landed")
+        gen.warnings = list(gen.warnings) + [{"kind": "landing", "handle": "", "detail": w} for w in warnings]
+        return [], warnings
+    path = Path(paths[0]).resolve()
+    if len(paths) > 1:
+        warnings.append(f"{len(paths)} files reported for one RefMod; keeping {path.name}")
+    origin = MediaOrigin(type="generation", generation=gen.id, bin=bin_.id, exec_seconds=gen.exec_seconds)
+    sources = [r.media for r in gen.references if r.media in project.media_by_id]
+    existing = project.media_by_id.get(bin_.refmod) if bin_.refmod else None
+    try:
+        if existing is not None:
+            old = Path(existing.path).resolve()
+            existing.path = path.as_posix()
+            existing.sha256 = sha256_file(path)
+            existing.tokens = probe_refmod(path).get("tokens")
+            existing.sources = sources
+            existing.origin = origin
+            existing.created = ts
+            media = existing
+            if old != path and old.is_file():
+                # the bin was renamed since its last build: the loader would list the stale name
+                # beside the new one, and nothing points at it any more
+                try:
+                    old.unlink()
+                except OSError as exc:
+                    warnings.append(f"old RefMod file left behind: {old} ({exc})")
+        else:
+            # ``adopt_media`` dedupes by hash: a byte-identical rebuild comes back as the record
+            # we already hold, which is the right answer
+            media = adopt_media(project, path, type="refmod", origin=origin, now=ts)
+            media.sources = sources
+            if media.origin.generation != gen.id:
+                media.origin = origin
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        gen.status = "failed"
+        warnings.append(f"could not adopt {path}: {exc}")
+        gen.warnings = list(gen.warnings) + [{"kind": "landing", "handle": "", "detail": w} for w in warnings]
+        return [], warnings
+    if media.id in bin_.media:  # a RefMod is never a gallery item, whatever the file dedup said
+        bin_.media = [m for m in bin_.media if m != media.id]
+    bin_.refmod = media.id
+    bin_.updated = ts
+    gen.status = "done"
+    gen.outputs = [media.id]
+    if warnings:
+        gen.warnings = list(gen.warnings) + [{"kind": "landing", "handle": "", "detail": w} for w in warnings]
+    return [media], warnings
 
 
 def log_tail(path, lines: int = 20) -> str:

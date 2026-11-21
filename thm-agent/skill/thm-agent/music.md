@@ -38,7 +38,7 @@ one; the action level in each shot's description follows its section's level (a 
 frame under `calm`, movement and a cut on every downbeat under `peak`). Send the plan with
 `propose-shots`: each item's `length_s` is the phrase's length plus a small handle at each end
 (half a second each is plenty), so the take can be trimmed to the exact frames in step 4.
-`filmmaking.md` still rules the coverage; the song only decides where the cuts fall.
+`doctrine/filmmaking.md` still rules the coverage; the song only decides where the cuts fall.
 
 ## 4. Build the sequence and lay the song under it
 
@@ -59,7 +59,7 @@ when the song runs out instead of at the end of picture.
 ## 5. QC each item in place
 
 For each item: `sequence preview <seq> <bin> --out shot.mp4`, then QC picture (`frames`) and
-sound (`qc.md`: `levels` on the preview; `transcribe`/`voice` where the shot has a line) and
+sound (`doctrine/qc.md`: `levels` on the preview; `transcribe`/`voice` where the shot has a line) and
 mark the take. Then set the mix for that item and record the listen:
 
 ```

@@ -17,6 +17,8 @@ interface Props {
   onEdit: (binId: string) => void;
   onEditSettings?: () => void;
   busy?: boolean;
+  /** A session is up, so a landed take with no verdict yet is the agent's to judge: say so. */
+  qcWatch?: boolean;
 }
 
 const LABELS: Record<DecisionStatus, string> = {
@@ -54,7 +56,7 @@ export const ChangeCard = memo(ChangeCardBody);
 
 const LIVE = new Set(["queued", "running", "held"]);
 
-function ChangeCardBody({ slug, entry, onDecide, onEdit, onEditSettings, busy }: Props) {
+function ChangeCardBody({ slug, entry, onDecide, onEdit, onEditSettings, busy, qcWatch }: Props) {
   const change = entry.change!;
   // No decision at all means nobody owes one: the user's own edits, and agent commands the
   // user asked for in the feed. Only a change carrying a decision can be open for a verdict.
@@ -68,6 +70,11 @@ function ChangeCardBody({ slug, entry, onDecide, onEdit, onEditSettings, busy }:
   const landing = change.command === "generate" && !media && !!render && render.status === "done";
   const open = owed && (status === "pending" || status === "proposed") && !rendering && !renderLost && !landing;
   const replied = owed && status === "replied";
+  // the take is in but the agent has not judged it: it may yet fail it and close this card
+  const qcPending =
+    !!qcWatch && open && change.command === "generate" && !!media && (!media.qc || (media.qc.by === "agent" && media.qc.status === "in_progress"));
+  // and once it has passed it, said for good, so the card never reads as done before the check is
+  const qcPassed = change.command === "generate" && media?.qc?.status === "pass" && media.qc.by === "agent";
   const canReopen = status === "rejected" || status === "superseded" || status === "closed";
   const [note, setNote] = useDraft(`${slug}.${change.id}`, "");
   // a reopened card gets its old note back in the input, as the prototype does
@@ -158,6 +165,18 @@ function ChangeCardBody({ slug, entry, onDecide, onEdit, onEditSettings, busy }:
       )}
       {renderLost && <div className="change-rendering-lost">{render!.status === "failed" ? "render failed — nothing landed" : "render cancelled"}</div>}
       {landing && <div className="change-rendering-lost">landing…</div>}
+      {qcPending && (
+        <div className="row change-rendering change-qc-pending" aria-live="polite" title="the agent is still checking this take; it may fail it and close this card">
+          <span className="agent-doing-spinner" aria-hidden="true" />
+          <span className="change-rendering-text">agent QC pending…</span>
+        </div>
+      )}
+      {qcPassed && (
+        <div className="row change-rendering change-qc-passed" title={media!.qc!.note ? `the agent's QC note: ${media!.qc!.note}` : "the agent checked this take and passed it"}>
+          <span className="change-qc-check" aria-hidden="true">✓</span>
+          <span className="change-rendering-text">agent QC passed{media!.qc!.note ? ` · ${media!.qc!.note}` : ""}</span>
+        </div>
+      )}
       {open && <div className="change-question">{ask.question}</div>}
       <div className={`change-desc ${open ? "is-detail" : ""}`}>{change.description.replace(/^proposed:\s*/i, "")}</div>
       {change.reason && <CardReason text={change.reason} />}

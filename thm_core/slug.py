@@ -28,14 +28,16 @@ _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 # lookahead means the counter is consumed only as a complete digit run, so
 # ``@mara.png.`` at sentence end reads as ``@mara.png`` plus a period and
 # ``@mara.png.2b`` reads as ``@mara.png`` followed by text.
-TOKEN_RE = re.compile(r"(?<![A-Za-z0-9\-@])@([a-z0-9][a-z0-9-]*)\.([a-z][a-z0-9]{0,4})(?:\.(\d+))?(?![A-Za-z0-9\-])")
+# the extension runs to six characters: the file kinds (png, mp4, wav) and ``refmod``
+TOKEN_RE = re.compile(r"(?<![A-Za-z0-9\-@])@([a-z0-9][a-z0-9-]*)\.([a-z][a-z0-9]{0,5})(?:\.(\d+))?(?![A-Za-z0-9\-])")
 
 PREFIX = "@"
 
 # what a media file with no usable extension is called in a handle
 FALLBACK_EXT = "file"
+REFMOD_EXT = "refmod"  # the handle extension of a RefMod latent (``@mara.refmod``)
 
-_EXT_RE = re.compile(r"^[a-z][a-z0-9]{0,4}$")
+_EXT_RE = re.compile(r"^[a-z][a-z0-9]{0,5}$")
 
 
 def slugify(name: str) -> str:
@@ -49,6 +51,8 @@ def media_ext(path: str | None) -> str:
     One that the token grammar cannot spell (empty, starts with a digit, longer than five)
     becomes ``file``."""
     ext = PurePath(str(path or "")).suffix.lstrip(".").lower()
+    if ext == "safetensors":
+        return REFMOD_EXT  # a RefMod latent: the handle says what it is, not how it is stored
     return ext if _EXT_RE.match(ext) else FALLBACK_EXT
 
 

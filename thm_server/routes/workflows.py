@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request
 from starlette.concurrency import run_in_threadpool
 
 from thm_core import workflow_import as wi
+from thm_core import workflow_models as wm
 from thm_core.enhancer import system_prompt_for
 from thm_core.workflow_names import resolve_curated_workflow, workflow_kind_dirs
 
@@ -19,7 +20,7 @@ from .. import comfy
 from ..deps import ServerState, state
 from ..derive import workflow_info
 from ..errors import ApiError
-from ..schemas import ComfyRun, WorkflowImportIn, WorkflowImportOut, WorkflowInfo
+from ..schemas import ComfyRun, WorkflowImportIn, WorkflowImportOut, WorkflowInfo, WorkflowModelIn
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
@@ -122,6 +123,7 @@ def import_workflow(st: ServerState, body: WorkflowImportIn) -> WorkflowImportOu
         )
     except wi.ImportRefused as exc:
         raise ApiError(422, exc.code, exc.detail) from None
+    model = _model_id(body.model)
     api_path = workflow_kind_dirs(wdir)[result.kind] / f"{result.name}.json"
     ui_path = samples_dir(wdir) / f"THM-{result.name}.json"
     taken = resolve_curated_workflow(f"{result.name}.json", wdir)
@@ -138,7 +140,12 @@ def import_workflow(st: ServerState, body: WorkflowImportIn) -> WorkflowImportOu
         if result.ui is not None:
             ui_path.parent.mkdir(parents=True, exist_ok=True)
             ui_path.write_text(json.dumps(result.ui, indent=2, ensure_ascii=False), encoding="utf-8")
-    return WorkflowImportOut(source=harvest.source, dry_run=body.dry_run, files=files, **result.report())
+        if model:
+            wm.set_override(wdir, result.api, result.name, model)
+        st.workflows_cache.clear()
+    return WorkflowImportOut(
+        source=harvest.source, dry_run=body.dry_run, files=files, model=model or wm.model_for_graph(result.api, result.name, wdir), **result.report()
+    )
 
 
 @router.post("/import", response_model=WorkflowImportOut)
@@ -146,6 +153,36 @@ async def import_from_comfy(body: WorkflowImportIn, request: Request):
     """Tag and save a workflow the user ran in ComfyUI: the API graph into the kind folder, the
     UI graph into the samples folder for the user to open in ComfyUI. Nothing is written to ComfyUI."""
     return await run_in_threadpool(import_workflow, state(request), body)
+
+
+def _model_id(value: str | None) -> str | None:
+    model = (value or "").strip().lower()
+    if not model:
+        return None
+    if not wm.MODEL_ID_RE.match(model):
+        raise ApiError(422, "bad_model", "a model id is lower case letters, digits, dots and dashes (minimax-h3, ltx-2.5)")
+    return model
+
+
+def set_workflow_model(st: ServerState, name: str, model: str | None) -> WorkflowInfo:
+    wdir = Path(st.settings.workflows_dir)
+    path = resolve_curated_workflow(name, wdir)
+    if path is None:
+        raise ApiError(404, "unknown_workflow", f"no workflow {name}")
+    try:
+        graph = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ApiError(422, "unreadable_workflow", f"{name} could not be read: {exc}") from None
+    wm.set_override(wdir, graph, path.name, _model_id(model))
+    st.workflows_cache.clear()
+    return _with_guide(name, wdir)
+
+
+@router.post("/{name}/model", response_model=WorkflowInfo)
+async def post_workflow_model(name: str, body: WorkflowModelIn, request: Request):
+    """Say which model a workflow drives, for one whose graph does not show it. The answer is
+    kept against the graph's signature, so it survives a rename of the file."""
+    return await run_in_threadpool(set_workflow_model, state(request), name, body.model)
 
 
 def _with_guide(name: str, workflows_dir) -> WorkflowInfo | None:

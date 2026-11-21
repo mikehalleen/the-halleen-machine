@@ -74,6 +74,18 @@ export function AudioBadge({ duration }: { duration?: number | null }) {
   );
 }
 
+/** The RefMod glyph: four latent cells, one lit. Used on tiles and on the bin's RefMod chip. */
+export function RefmodGlyph({ size = 22 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true">
+      <rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="9" y="1.5" width="5.5" height="5.5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="1.5" y="9" width="5.5" height="5.5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <rect x="9" y="9" width="5.5" height="5.5" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
 /**
  * One thumbnail tile: grid webp, corner marker for video, dashed placeholder when empty or broken.
  * Every tile with media is tappable, even inside a card link: the tap is the tile's, not the card's.
@@ -92,7 +104,7 @@ export function MediaThumb({ slug, id, type, duration, size = 56, ratio, selecte
     e.preventDefault();
     e.stopPropagation();
     if (onClick) onClick();
-    else viewer.open(slug, id!);
+    else if (type !== "refmod") viewer.open(slug, id!); // a latent has nothing to view
   };
   return (
     <div
@@ -106,7 +118,14 @@ export function MediaThumb({ slug, id, type, duration, size = 56, ratio, selecte
         if (e.key === "Enter" || e.key === " ") act(e);
       }}
     >
-      {!empty && <img src={thumbUrl(slug, id!, "grid")} alt={label ?? ""} loading="lazy" onError={() => setBroken(true)} />}
+      {!empty && type === "refmod" ? (
+        // a RefMod is a latent, not a picture: the tile is its glyph, the way an audio tile is its waveform
+        <span className="thumb-refmod" role="img" aria-label={label ?? "RefMod"}>
+          <RefmodGlyph />
+        </span>
+      ) : (
+        !empty && <img src={thumbUrl(slug, id!, "grid")} alt={label ?? ""} loading="lazy" onError={() => setBroken(true)} />
+      )}
       {!empty && type === "video" && <VideoBadge duration={duration} />}
       {!empty && type === "audio" && <AudioBadge duration={duration} />}
       {!empty && current && <span className="thumb-new is-current" role="img" aria-label="the current reference" title="current reference" />}

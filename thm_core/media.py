@@ -35,6 +35,8 @@ if TYPE_CHECKING:  # pragma: no cover
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
+# a MiniMax H3 RefMod: a pre-encoded reference latent, read by its safetensors header only
+REFMOD_EXTS = {".safetensors"}
 GRID_EDGE = 320
 DETAIL_EDGE = 1280
 THUMB_SIZES = ("grid", "detail", "poster")
@@ -59,6 +61,8 @@ def media_type_for(path) -> MediaType | None:
         return "video"
     if ext in AUDIO_EXTS:
         return "audio"
+    if ext in REFMOD_EXTS:
+        return "refmod"
     return None
 
 
@@ -179,6 +183,50 @@ def probe_audio(path) -> dict:
         except (TypeError, ValueError):
             out[key] = None
     return out
+
+
+def read_safetensors_header(path) -> dict:
+    """The JSON header of a safetensors file (tensor names to dtype/shape, plus ``__metadata__``).
+    Only the header is read, never the tensors. ``{}`` on any failure."""
+    try:
+        with open(path, "rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            if n <= 0 or n > 64 * 1024 * 1024:
+                return {}
+            data = json.loads(f.read(n).decode("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def probe_refmod(path) -> dict:
+    """``{"tokens"}`` of a RefMod file: the reference tokens its visual latent costs at every
+    sampling step. The pack stores a visual latent as ``[1, 24, T, H, W]`` and the token count is
+    ``T x (H/2) x (W/2)``; a version-5 bundle holds several, summed. The header's own
+    ``__metadata__`` wins when it states a count. None on any failure."""
+    header = read_safetensors_header(path)
+    if not header:
+        return {"tokens": None}
+    meta = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
+    for key in ("tokens", "token_count", "visual_tokens"):
+        try:
+            value = int(str(meta.get(key)))
+            if value > 0:
+                return {"tokens": value}
+        except (TypeError, ValueError):
+            pass
+    total = 0
+    for name, entry in header.items():
+        if name == "__metadata__" or not isinstance(entry, dict):
+            continue
+        shape = entry.get("shape")
+        if isinstance(shape, list) and len(shape) == 5:
+            try:
+                _, _, t, h, w = (int(x) for x in shape)
+                total += t * max(1, h // 2) * max(1, w // 2)
+            except (TypeError, ValueError):
+                continue
+    return {"tokens": total or None}
 
 
 # -- thumbnails ----------------------------------------------------------------
@@ -360,6 +408,8 @@ def ensure_thumbnails(media: Media, cache_dir, *, sizes=None) -> dict[str, Path]
     src = Path(media.path)
     if not src.is_file():
         raise FileNotFoundError(media.path)
+    if media.type == "refmod":
+        return {}  # a latent has no picture; the UI draws a card and never asks for one
     if not media.sha256:
         media.sha256 = sha256_file(src)
     cache = Path(cache_dir)
@@ -406,7 +456,7 @@ def adopt_media(project: Project, path, *, type: MediaType | None = None, origin
     if not p.is_file():
         raise FileNotFoundError(str(path))
     mtype = type or media_type_for(p)
-    if mtype not in ("image", "video", "audio"):
+    if mtype not in ("image", "video", "audio", "refmod"):
         raise ValueError(f"unsupported media type: {p.suffix or p.name}")
     sha = sha256_file(p)
     for existing in project.media_by_id.values():
@@ -421,6 +471,8 @@ def adopt_media(project: Project, path, *, type: MediaType | None = None, origin
             fields = {}
     elif mtype == "audio":
         fields = probe_audio(p)
+    elif mtype == "refmod":
+        fields = probe_refmod(p)
     else:
         fields = probe_video(p)
     media = Media(

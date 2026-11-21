@@ -1298,13 +1298,19 @@ def run_generation(spec_path, status_file_override=None):
             _inject_legacy_wan_frames(graph, vid_caps, ctype, sp if need_start else None, ep if need_end else None, width, height)
 
         # Reference slots: image loaders by node id, video loaders by node id.
-        slots = wc.discover_image_reference_slots(graph)
+        slots = wc.discover_image_reference_slots(graph, max_slots=wc.MAX_IMAGE_REFERENCE_SLOTS_THM)
         wc.clear_tagged_reference_nodes(graph)
         wc.clear_tagged_video_reference_nodes(graph)
         if slots:
             wc.inject_reference_slot_paths(graph, slots, paths_by_slot)
         wc.inject_video_reference_slot_paths(graph, wc.discover_video_reference_slots(graph), paths_by_slot)
         wc.deactivate_empty_reference_loaders(graph)
+        # RefMods (MiniMax H3): loader slots by name; none named, the Apply node leaves the line
+        refmod_slots = wc.discover_refmod_slots(graph)
+        if refmod_slots:
+            wc.clear_refmod_slots(graph, refmod_slots)
+            if not wc.inject_refmod_slot_names(graph, refmod_slots, paths_by_slot):
+                wc.bypass_empty_refmod_apply(graph)
 
         fps = float(params["fps"]) if params.get("fps") else _resolve_project_fps({}, wf_path)
         length_s = params.get("length_s")

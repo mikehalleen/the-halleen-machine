@@ -1,6 +1,6 @@
 # The Halleen Machine
 
-**Version 2.0.0** 
+**Version 2.0.1** 
 Asset management and generation layer for AI video projects on top of ComfyUI.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
@@ -9,6 +9,26 @@ Asset management and generation layer for AI video projects on top of ComfyUI.
 Organize a project as a library of **bins**: each one a recipe (workflow, prompt, references, LoRAs) plus the gallery of everything generated from it. Render image and video takes through your own ComfyUI, review them in the web UI, cut them into sequences, and optionally hand the whole loop to an AI agent through the same command API the UI uses.
 
 THM 2.0 is a rewrite: the 1.x Gradio app is gone, replaced by a FastAPI server (`thm_server/`), a UI-free core (`thm_core/`), and a React web client (`web/`).
+
+### What's new in 2.0.1
+
+Mostly a better agent, plus a round of UI updates.
+
+**Agent skill**
+- **Restructured skill.** `SKILL.md` is now the short contract; the craft moved into `doctrine/` (filmmaking as a checkable shot spec, prompting, QC, iteration) and `recipes/`, one file per model (MiniMax H3, Seedance 2.5 and 1.5, Kling, LTX 2.5, WAN 2.2, Klein, Krea 2, Moss, SDXL), each split into what's proven, what's only probed, and what fails.
+- **Lesson log.** The agent files what a take taught it (`cli.py lesson add`), server-wide, so a lesson from one project reaches the next. A lesson seen on a second project counts as proven; promoting it into the skill is your call.
+- **Models read from the graph.** THM works out which model a workflow drives from the graph itself, so renaming a workflow keeps its recipe and lessons. `cli.py guide <workflow>` prints the workflow's prompt guide and the recipe to read.
+- **Always listening.** `cli.py stream` is a persistent event feed, the supervisor now pushes events straight into the headless agent, and a Claude Code Stop hook keeps an interactive agent from going quiet with nothing listening. Notes no longer sit unanswered until you nudge it.
+- **New agent commands:** `report` (goal reached, and why it stopped), `plan` (the renders it means to queue next), `refmod`, and `post --answers` (closes the notes it's answering).
+- **Thumbnails:** a YouTube thumbnail helper that works from a project still or a video frame.
+
+**UI**
+- **Time until the GPU is free**, in the status bar: queued, running and agent-planned renders, estimated from your own render times.
+- **RefMods (MiniMax H3):** build a RefMod from a bin's images and bind it as a reference. The builder workflow ships in `workflows_refmod/`; see [WORKFLOWS.md](WORKFLOWS.md#refmods-minimax-h3).
+- **Report cards:** when the agent finishes a goal it leaves a report that waits in the yellow badges until you've seen it.
+- **Note status:** the agent panel shows "sending note…", then "note sent · waiting for the agent".
+- **Faster review:** after you answer a card, focus moves to the next open one; the Sequence screen remembers the row you were on.
+- Assorted fixes in the library picker, reference mentions, thumbnails and the status bar.
 
 ---
 
@@ -155,7 +175,9 @@ The **Enhance** button rewrites a prompt with an LLM, using the system prompt st
 
 ## Agent (optional)
 
-The repo ships client-neutral **Agent Skills** (`thm-agent/skill/thm-agent/`, plus the optional `thm-agent/skill/thm-performance/`), a CLI (`thm-agent/cli.py`), and a stdlib-only HTTP client (`thm-agent/thm_client.py`). The agent drives projects entirely through the server's command API: it never touches project files, and it talks to you in the UI's agent panel.
+The repo ships client-neutral **Agent Skills** (`thm-agent/skill/thm-agent/`), a CLI (`thm-agent/cli.py`), and a stdlib-only HTTP client (`thm-agent/thm_client.py`). The agent drives projects entirely through the server's command API: it never touches project files, and it talks to you in the UI's agent panel.
+
+The skill is layered: `SKILL.md` is the contract the agent reads every turn, `doctrine/` holds craft that holds on any model, and `recipes/<model>.md` holds what's known about one model. What the agent learns on your takes goes into the lesson log (`cli.py lesson list`), not into the skill files; you decide what gets promoted.
 
 **Install the skill:** copy (or symlink) the skill folders into wherever your agent client looks for skills. For Claude Code that's `~/.claude/skills/` (all projects) or `.claude/skills/` inside this repo. Other clients have their own folder; check their docs.
 
@@ -166,6 +188,8 @@ python thm-agent/cli.py --server http://127.0.0.1:8010 projects
 ```
 
 Claude Code users on Windows can run `.\start_server.ps1 -Agent` to also start `thm_runner/supervisor.py`, which keeps one headless agent attached to the server and restarts it when it exits (needs the `claude` CLI on your PATH).
+
+Running the agent interactively in Claude Code from this folder? `.claude/settings.json` registers a Stop hook (`thm-agent/hooks/stop_guard.py`) that won't let a THM agent end its turn while nothing is listening for your notes. It only acts on chats that connected to THM, lets everything through if the server is unreachable, and needs `python` on your PATH.
 
 `thm-tools/audio/` is an optional audio-QC tool the agent can use (transcripts, beats, levels). It runs in its own venv with large CPU-only models; install it only if you want it, following the comments in `thm-tools/audio/requirements.txt`.
 

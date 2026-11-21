@@ -120,7 +120,8 @@ format. No tag that is not true of the video; no competitor names.
 
 ## What is the user's
 
-The thumbnail picture (you may set one with `--thumbnail` once the upload supports it),
+Setting the thumbnail on YouTube (you make the picture when asked, `thumbnails.md`, and hand
+it over; the upload does not send it, so the user sets it in Studio),
 end screens, cards, the Publish button, and anything that says who the channel is. Never
 set `privacy` to anything but `private` or `unlisted`; never promise the user a publish
 time; never say "published" -- the word for what the upload does is **uploaded, private**.

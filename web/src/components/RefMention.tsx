@@ -12,6 +12,9 @@ export interface Mention {
 /** What one option in the menu shows. */
 export interface MentionOption {
   handle: string;
+  /** Shown in place of the handle when the handle alone would not identify the reference (a
+   * RefMod: its source bin's name; a shot's handle is its number, not its title). */
+  name?: string;
   mediaId?: string | null;
   mediaType?: MediaType | null;
   /** The fixed slot label the tile wears: `image 2`, `start frame`, `unused`, `missing`. */
@@ -42,8 +45,9 @@ export function findMention(value: string, caret: number): Mention | null {
 /** The options that answer to what has been typed: prefix matches first, then anywhere. */
 export function matchMentions(options: MentionOption[], query: string): MentionOption[] {
   if (!query) return options;
-  const starts = options.filter((o) => o.handle.startsWith(query));
-  const within = options.filter((o) => !o.handle.startsWith(query) && o.handle.includes(query));
+  const keys = (o: MentionOption) => (o.name ? [o.handle, o.name.toLowerCase()] : [o.handle]);
+  const starts = options.filter((o) => keys(o).some((k) => k.startsWith(query)));
+  const within = options.filter((o) => !starts.includes(o) && keys(o).some((k) => k.includes(query)));
   return [...starts, ...within];
 }
 
@@ -108,11 +112,11 @@ export function RefMention({ slug, options, highlight, onPick, onHover, keepOpen
           onMouseDown={(e) => e.preventDefault()}
           onMouseEnter={() => onHover(i)}
           onClick={() => onPick(o.handle)}
-          title={o.slot}
+          title={o.name ? `@${o.handle} · ${o.slot}` : o.slot}
         >
           <MediaThumb slug={slug} id={o.mediaId} type={o.mediaType} size={24} passive />
-          <span className="ref-mention-handle">@{o.handle}</span>
-          <span className="ref-mention-slot">{o.slot}</span>
+          <span className="ref-mention-handle">{o.name ?? `@${o.handle}`}</span>
+          <span className="ref-mention-slot">{o.name ? `@${o.handle} · ${o.slot}` : o.slot}</span>
         </button>
       ))}
       <span className="ref-mention-keys" aria-hidden="true">

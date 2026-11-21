@@ -15,6 +15,7 @@ import { ModeMenu } from "./ModeMenu";
 import { DRAFTS_HINT } from "./modes";
 import { pastedInAgentPanel, usePasteFiles } from "./usePasteFiles";
 import { useBreakpoint } from "./useBreakpoint";
+import { clearHandedNote, noteSending, noteSent, useHandedNote } from "./handedNote";
 
 interface Props {
   slug: string;
@@ -30,6 +31,8 @@ interface Props {
 }
 
 const ARM_MS = 5000;
+/** How long "note sent" holds with no sign of the agent before the row goes back to its own word. */
+const HANDED_MAX_MS = 120_000;
 
 /** A drag that carries files: a text selection dragged across the panel is not a drop. */
 function dragHasFiles(e: DragEvent): boolean {
@@ -62,7 +65,8 @@ export function AgentPanel({ slug, project, binId, seqId, onClose, onSetMode, on
   // "waiting for you" is the agent's watch verb: standing by, not working
   const working = status === "live" && idle != null && idle < AGENT_FRESH_S && !!doing && !/^waiting/i.test(doing);
   const owedCards = project?.pending_changes ?? 0;
-  const pending = owedCards + (project?.blocker ? 1 : 0);
+  // an unseen report (the agent stopped, goal reached) waits on the user like a card
+  const pending = owedCards + (project?.blocker ? 1 : 0) + (project?.report ? 1 : 0);
   // clearing the cards at once: seen, nothing said, one feed line
   const closeAll = useClosePending(slug);
   const headDot = !active ? "is-ended" : pending > 0 ? "is-pending" : working ? "is-working" : "is-standby";
@@ -72,7 +76,21 @@ export function AgentPanel({ slug, project, binId, seqId, onClose, onSetMode, on
   // the live word wins: the project detail's flag was true when that detail was fetched, and a
   // read-only heartbeat never refetches it
   const gone = status === "live" && (activity?.gone ?? !!project?.agent_gone) && !working;
-  const phrase = status === "waiting" ? "connecting…" : working ? doing + owes : gone ? `agent away · waiting for one${owes}` : pending > 0 ? `holding · ${pending} pending${owes}` : openNotes > 0 ? `${openNotes} note${openNotes === 1 ? "" : "s"} open` : "standing by";
+  // a note just sent: said at once, until the agent shows it has moved since (a fresh doing
+  // that is not its watch verb), or a while passes with no sign of it
+  // (layout/handedNote.ts: the composer and a card's reply both mark it)
+  const handed = useHandedNote(slug);
+  const seenAt = activity?.seen ? Date.parse(activity.seen) : NaN;
+  useEffect(() => {
+    if (handed?.phase === "sent" && working && seenAt > handed.at) clearHandedNote(slug);
+  }, [handed, working, seenAt, slug]);
+  useEffect(() => {
+    if (handed?.phase !== "sent") return;
+    const t = setTimeout(() => clearHandedNote(slug), Math.max(0, handed.at + HANDED_MAX_MS - Date.now()));
+    return () => clearTimeout(t);
+  }, [handed, slug]);
+  const handing = !!handed && !gone;
+  const phrase = status === "waiting" ? "connecting…" : handing ? (handed!.phase === "sending" ? "sending note…" : `note sent · waiting for the agent to pick it up${owes}`) : working ? doing + owes : gone ? `agent away · waiting for one${owes}` : project?.report && pending === 1 ? `stopped · goal reached${owes}` : pending > 0 ? `holding · ${pending} pending${owes}` : openNotes > 0 ? `${openNotes} note${openNotes === 1 ? "" : "s"} open` : "standing by";
   // what a note from here is about: the bin on screen and its lead media ("this take" means that).
   // Read from the bin screen's cache, so no fetch of its own; nothing on the home screen.
   const binDetail = useBin(slug, binId).data;
@@ -92,11 +110,12 @@ export function AgentPanel({ slug, project, binId, seqId, onClose, onSetMode, on
         media: m?.id ?? null,
         media_label: label,
         position: item?.position ?? null,
+        hint: "", // the server fills this when it saves the note
       };
     }
     if (!binId || !binDetail) return null;
     const hero = binDetail.media.find((m) => m.id === binDetail.selected) ?? binDetail.media[0];
-    return { bin: binDetail.bin.id, bin_name: binDetail.bin.name, media: hero?.id ?? null, media_label: hero ? mediaLabel(binDetail.bin, hero) : "", sequence: null, sequence_name: "", position: null };
+    return { bin: binDetail.bin.id, bin_name: binDetail.bin.name, media: hero?.id ?? null, media_label: hero ? mediaLabel(binDetail.bin, hero) : "", sequence: null, sequence_name: "", position: null, hint: "" };
   })();
   /** The about line as words: `Rough cut · #3 the screen · take 39`, or `the screen · take 39`. */
   const aboutText = about ? [about.sequence_name, about.bin_name ? `${about.position ? `#${about.position} ` : ""}${about.bin_name}` : "", about.media_label].filter(Boolean).join(" · ") : "";
@@ -188,7 +207,7 @@ export function AgentPanel({ slug, project, binId, seqId, onClose, onSetMode, on
       <Feed slug={slug} entries={entries} active={active} />
       {active && (
         <div className="agent-doing" aria-live="polite">
-          <span className={`dot ${working ? "is-working" : "is-standby"}`} aria-hidden="true" />
+          <span className={`dot ${working || handing ? "is-working" : "is-standby"}`} aria-hidden="true" />
           <span className="agent-doing-text">
             <span className="agent-doing-who">agent</span> · {phrase}
             {about && (
@@ -222,7 +241,7 @@ re: {aboutText}
               </button>
             )}
           </span>
-          {working && <span className="agent-doing-spinner" aria-hidden="true" />}
+          {(working || handing) && <span className="agent-doing-spinner" aria-hidden="true" />}
         </div>
       )}
       {active && <Composer slug={slug} bins={project?.bins ?? []} binId={binId} about={about} dropped={dropped} onDroppedTaken={onDroppedTaken} />}
@@ -289,6 +308,7 @@ function Composer({ slug, bins, about, dropped, onDroppedTaken }: ComposerProps)
     const t = text.trim();
     // a picture alone is a note: what it carries is the message
     if ((!t && !files.length && !attached.length) || command.isPending || uploading > 0) return;
+    noteSending(slug); // the activity row says so at once
     command.mutate(
       {
         name: "post_message",
@@ -299,8 +319,12 @@ function Composer({ slug, bins, about, dropped, onDroppedTaken }: ComposerProps)
           setText("");
           setFiles([]);
           setAttached([]);
+          noteSent(slug, true);
         },
-        onError: (err) => toast(errorText(err)),
+        onError: (err) => {
+          noteSent(slug, false);
+          toast(errorText(err));
+        },
       },
     );
   };

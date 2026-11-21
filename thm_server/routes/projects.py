@@ -53,6 +53,14 @@ async def list_projects(request: Request):
         # the one executing in ComfyUI, then one handed over and waiting there, then the first here
         outs = [to_out(j) for j in live]
         card.generating_job = next((o for o in outs if o.status == "running" and (o.phase or "") != "queued"), None) or next((o for o in outs if o.status == "running"), None) or (outs[0] if outs else None)
+        card.generating_estimate_s = sum(j.estimate_s or 0.0 for j in live)
+        card.generating_unestimated = sum(1 for j in live if j.estimate_s is None)
+        plan = project.agent_session.plan if project.agent_session is not None and project.agent_session.status in ("waiting", "live") else []
+        if plan:
+            ests = [st.jobs.estimator.planned(project, item, st.env) for item in plan]
+            card.planned = len(plan)
+            card.planned_estimate_s = sum(e or 0.0 for e in ests)
+            card.planned_unestimated = sum(1 for e in ests if e is None)
         card.held = sum(1 for g in st.store.read_generations(project) if g.status == "held")
         if card.generating_job is not None and project.private:
             # the list is read from every screen: a private render shows its progress, never its words

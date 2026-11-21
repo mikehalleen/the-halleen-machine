@@ -52,7 +52,7 @@ from thm_core import (
     runner_script,
     thumb_cache_dir,
 )
-from thm_core.commands import close_render_card
+from thm_core.commands import close_render_card, settle_render_card
 from thm_core.config import REPO_ROOT
 from thm_core.ids import utc_now
 from thm_core.models import Message
@@ -61,6 +61,7 @@ from scripts import comfy_history  # the runners' /history reader: outputs and e
 
 from .comfy import LateState, cancel_prompts, kill_runner, late_prompt_state, restart_comfy as spawn_comfy_restart
 from .derive import feed_entry
+from .estimates import Estimator
 from .events import EventBus
 from .registry import ProjectRegistry
 from .schemas import JobOut, JobStatus
@@ -152,6 +153,7 @@ class Job:
     started: str = field(default_factory=utc_now)
     finished: str | None = None
     exec_seconds: float | None = None  # ComfyUI's execution time, queue wait excluded; known once it lands
+    estimate_s: float | None = None  # what renders like it took (``estimates``); None when none has landed yet
     stale_after: float = 3600.0
     prompt_id: str | None = None  # from the status file (or the log), for a late pickup
     api_base: str = ""  # the ComfyUI it renders on: a launch waits while that is unreachable
@@ -175,8 +177,8 @@ class Job:
 def to_out(job: Job) -> JobOut:
     live = job.comfy if job.status == "running" and job.comfy is not None else LiveProgress()
     return JobOut(
-        job=job.id, slug=job.slug, bin=job.bin, status=job.status, progress=job.progress, task=job.task,
-        error=job.error, takes=list(job.takes), started=job.started, finished=job.finished, exec_seconds=job.exec_seconds,
+        job=job.id, slug=job.slug, bin=job.bin, kind=job.kind if job.kind in ("image", "video", "refmod") else "image", status=job.status, progress=job.progress, task=job.task,
+        error=job.error, takes=list(job.takes), started=job.started, finished=job.finished, exec_seconds=job.exec_seconds, estimate_s=job.estimate_s,
         phase=live.phase, step=live.step, steps=live.steps, pass_no=live.pass_no, passes=live.passes,
         queue_ahead=live.queue_ahead, queue_ahead_ours=live.queue_ahead_ours,
         bin_name=job.bin_name, queued_by=job.queued_by if job.queued_by in ("user", "agent") else None,
@@ -260,6 +262,14 @@ class JobManager:
         # one per render; cleared (with a line) when it answers again
         self._outage_told: set[str] = set()
         self.comfy_restarted_at: str | None = None  # the last restart this server started (utc)
+        self.estimator = Estimator(store, settings.workflows_dir)
+
+    def _estimate(self, project: Project, gen: Generation) -> float | None:
+        try:
+            return self.estimator.estimate(project, gen)
+        except Exception as exc:  # an estimate is a nicety; never what stops a render
+            _say(f"[WARN] estimate for {gen.id}: {exc}")
+            return None
 
     # -- lookups --------------------------------------------------------------
 
@@ -305,6 +315,7 @@ class JobManager:
         job = Job(
             id=gen.id, slug=slug, kind=kind, paths=paths, bin=gen.bin, bin_name=self._bin_name(project, gen),
             queued_by=queued_by, stale_after=float(comfy.timeout_for(kind)), api_base=comfy.api_base,
+            estimate_s=self._estimate(project, gen),
         )
         self._jobs[gen.id] = job
         return job
@@ -421,6 +432,7 @@ class JobManager:
         job = Job(
             id=gen.id, slug=slug, kind=kind, paths=job_paths(self.store.files_dir(project), gen.id),
             bin=gen.bin, bin_name=self._bin_name(project, gen), status="running", started=gen.ts, stale_after=stale_after,
+            estimate_s=self._estimate(project, gen),
         )
         self._jobs[gen.id] = job
         job.watcher = asyncio.create_task(self._watch(job))
@@ -461,7 +473,7 @@ class JobManager:
             api_base, stale_after = "", 3600.0
         job = Job(
             id=gen.id, slug=slug, kind=kind, paths=paths, bin=gen.bin, bin_name=self._bin_name(project, gen),
-            started=gen.ts, stale_after=stale_after, api_base=api_base,
+            started=gen.ts, stale_after=stale_after, api_base=api_base, estimate_s=self._estimate(project, gen),
         )
         self._jobs[gen.id] = job
         return self.launch(job)
@@ -824,6 +836,12 @@ class JobManager:
                 cache_dir = thumb_cache_dir(self.store, project)
                 landed, warnings = await run_in_threadpool(land_outputs, project, target, gen, outputs, cache_dir=cache_dir)
                 self.store.append_generation(project, gen)
+                try:
+                    self.estimator.landed(project, gen)
+                except Exception as exc:
+                    _say(f"[WARN] estimate defaults after {gen.id}: {exc}")
+                # the mode now, not the one it was queued under, says whether the take is a card
+                settle_render_card(self.store, project, gen)
                 self.store.save(project)
                 version = self.registry.touch(job.slug)
         job.takes = [m.id for m in landed]

@@ -23,7 +23,7 @@ from typing import Any, Callable, ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from . import ids
-from .assembler import AssembledPrompt, AssemblyWarning, Capacity, assemble, sidecar_path, workflow_capacity
+from .assembler import AssembledPrompt, AssemblyWarning, Capacity, assemble, refmod_subfolder, sidecar_path, workflow_capacity
 from .ids import utc_now
 from .loras import lift_lora_tags, list_lora_names, near_lora_names, resolve_lora_name
 from .media import media_type_for
@@ -35,10 +35,12 @@ from .models import (
     ChangeTarget,
     Decision,
     Generation,
+    GenerationReference,
     ItemMix,
     Kind,
     Lora,
     Media,
+    PlannedRender,
     Message,
     MessageContext,
     MessageFile,
@@ -60,9 +62,9 @@ from .models import (
     stamp_take,
 )
 from .resolver import resolve_references
-from .slug import assign_handle, handle_base, handle_ext, handles_in, media_ext, renumber_handles, reslug_bin_handles, rewrite_tokens, slugify
+from .slug import assign_handle, bin_slug, handle_base, handle_ext, handles_in, media_ext, renumber_handles, reslug_bin_handles, rewrite_tokens, slugify
 from .store import ProjectStore
-from .workflow_names import WORKFLOWS_DIR, resolve_curated_workflow
+from .workflow_names import WORKFLOWS_DIR, resolve_curated_workflow, workflow_kind_dirs
 
 
 class CommandRefused(Exception):
@@ -101,6 +103,9 @@ class Env:
     isfile: Callable[[str], bool] = os.path.isfile
     # [paths] loras: unset (tests, a server with no folder configured) checks no lora names
     loras_dir: Path | None = None
+    # [paths] refmods (else <install_path>/models/refmods): where a RefMod build saves. Unset,
+    # no RefMod can be built (``refmods_unconfigured``); binding one someone else made still works
+    refmods_dir: Path | None = None
     # what the server knows about a YouTube channel id: ``{id, title, handle}`` for a connected
     # one, None for an unknown one. Unset (core tests): channels are not checked and lines carry
     # the id.
@@ -180,6 +185,13 @@ class Env:
         """What the workflow makes. A bin with no workflow yet reads as image."""
         return self.capacity(workflow).kind if workflow else "image"
 
+    def refmod_builders(self) -> list[str]:
+        """The RefMod builder graphs in workflows_refmod/, by name. The first is the default."""
+        folder = workflow_kind_dirs(self.workflows_dir).get("refmod")
+        if folder is None or not folder.is_dir():
+            return []
+        return sorted(p.name for p in folder.glob("*.json") if p.is_file() and not p.name.startswith("_"))
+
 
 @dataclass
 class Applied:
@@ -258,7 +270,7 @@ def _bin_for(project: Project, media: Media) -> Bin | None:
     if media.origin and media.origin.bin and media.origin.bin in project.bins_by_id:
         return project.bins_by_id[media.origin.bin]
     for bin_ in project.bins_by_id.values():
-        if media.id in bin_.media:
+        if media.id in bin_.media or bin_.refmod == media.id:
             return bin_
     return None
 
@@ -443,13 +455,13 @@ def _mint_shot(project: Project) -> int:
     return n
 
 
-def _new_slug(project: Project, name: str, shot: int | None) -> str:
-    """The frozen handle base for a new bin: ``shot-18`` for a shot; for an asset the title's
-    slug, made unique among the bins' slugs (``mara``, ``mara-2``) so two bins called the same
-    thing do not share a base."""
+def _new_slug(project: Project, name: str, shot: int | None, *, exclude: str | None = None) -> str:
+    """The handle base for a bin: ``shot-18`` for a shot; for an asset the title's slug, made
+    unique among the other bins' slugs (``mara``, ``mara-2``) so two bins called the same thing
+    do not share a base. ``exclude`` is the bin being renamed: its own current slug is free."""
     if shot:
         return f"shot-{shot}"
-    taken = {b.slug for b in project.bins_by_id.values() if b.slug}
+    taken = {b.slug for b in project.bins_by_id.values() if b.slug and b.id != exclude}
     base = slugify(name)
     if base not in taken:
         return base
@@ -677,10 +689,22 @@ class SetBinField(Command):
     def target(self, project: Project) -> ChangeTarget:
         # a new slug rewrites handles and prompts in every bin referencing this one, so the
         # change is the project's: the whole rewrite sits in one diff and a reject undoes it all.
-        # A new name is a title and touches this bin alone
-        if self.field == "slug":
+        # A rename of an asset bin moves its slug with it, so it is the project's too; a shot's
+        # handle is its number and a retitle touches that bin alone
+        if self.field == "slug" or (self.field == "name" and self._renames_slug(project)):
             return ChangeTarget(type="project", id=project.id)
         return ChangeTarget(type="bin", id=self.bin)
+
+    def _renames_slug(self, project: Project) -> bool:
+        """Whether this name change moves the handle base: an asset bin whose new title slugs
+        to something other than its current slug. ``@mara.png`` follows "Mara" becoming "Mara
+        Vane" (``@mara-vane.png``); ``@shot-18.png`` stays whatever the shot is called."""
+        if hasattr(self, "_old_slug"):
+            return True  # applied already: the slug now equals the title's, which says nothing
+        bin_ = project.bins_by_id.get(self.bin)
+        if bin_ is None or bin_.shot or not isinstance(self.value, str) or not self.value.strip():
+            return False
+        return _new_slug(project, self.value.strip(), None, exclude=self.bin) != bin_slug(bin_)
 
     def check(self, project, ctx, env) -> None:
         bin_ = _bin(project, self.bin)
@@ -730,9 +754,12 @@ class SetBinField(Command):
             self._touched = reslug_bin_handles(project, self.bin, str(value).strip())
             return Applied(target=self.target(project))
         if self.field == "name":
-            # a title: this bin's own, no handle or prompt anywhere moves
             self._old = bin_.name
             value = str(value).strip()
+            # the handle follows the title: every bin that says @mara.png now says @mara-vane.png
+            if self._renames_slug(project):
+                self._old_slug = bin_slug(bin_)
+                self._touched = reslug_bin_handles(project, self.bin, _new_slug(project, value, None, exclude=self.bin))
         if self.field == "length_s":
             value = float(value)
         if self.field == "loras":
@@ -764,6 +791,11 @@ class SetBinField(Command):
         if f in ("prompt", "negative", "description"):
             return f"{name} - {f} edited"
         if f == "name":
+            old_slug = getattr(self, "_old_slug", None)
+            if old_slug is not None and bin_ is not None:
+                n = getattr(self, "_touched", 0)
+                tail = f", {n} bin{'s reference' if n != 1 else ' references'} it" if n else ""
+                return f"{getattr(self, '_old', '?')} renamed to {name} (handle @{old_slug} is now @{bin_.slug}{tail})"
             return f"{getattr(self, '_old', '?')} renamed to {name}"
         if f == "slug":
             n = getattr(self, "_touched", 0)
@@ -1201,6 +1233,87 @@ class Generate(Command):
         return f"{bin_.name if bin_ else self.bin} - generate" + (f" ({', '.join(notes)})" if notes else "")
 
 
+class BuildRefmod(Command):
+    """Build (or rebuild) the bin's MiniMax H3 RefMod from every image in its gallery: a short
+    ComfyUI job on a builder graph (workflows_refmod/) that encodes the images with the H3 video
+    VAE and saves one ``.safetensors`` under the refmods root as ``thm/<project>/<bin slug>``.
+    The landing makes it the bin's one RefMod (``bin.refmod``), updated in place on a rebuild so
+    every reference bound to it keeps working. Whole bin, no selection: prune the gallery first."""
+
+    name: ClassVar[str] = "build_refmod"
+    bin: str
+    workflow: str | None = None
+    """A builder in workflows_refmod/; absent, the first one there."""
+
+    def target(self, project: Project) -> ChangeTarget:
+        return ChangeTarget(type="bin", id=self.bin)
+
+    def _builder(self, env: Env) -> str:
+        if self.workflow:
+            if not env.workflow_exists(self.workflow) or env.kind(self.workflow) != "refmod":
+                raise CommandRefused("unknown_workflow", f"{self.workflow} is not a RefMod builder (workflows_refmod/)")
+            return self.workflow
+        builders = env.refmod_builders()
+        if not builders:
+            raise CommandRefused("no_refmod_builder", "no RefMod builder workflow in workflows_refmod/; add one (see WORKFLOWS.md, RefMods)")
+        return builders[0]
+
+    @staticmethod
+    def _images(project: Project, bin_: Bin) -> list[Media]:
+        return [m for m in (project.media_by_id.get(i) for i in bin_.media) if m is not None and m.type == "image"]
+
+    def check(self, project, ctx, env) -> None:
+        bin_ = _bin(project, self.bin)
+        if env.refmods_dir is None:
+            raise CommandRefused("refmods_unconfigured", "no refmods folder: set [paths] refmods or [comfyui] install_path in config.toml")
+        builder = self._builder(env)
+        images = self._images(project, bin_)
+        if not images:
+            raise CommandRefused("no_images", f"{bin_.name} holds no image to build a RefMod from")
+        limit = env.capacity(builder).image_slots
+        if len(images) > limit:
+            raise CommandRefused(
+                "too_many_images",
+                f"{bin_.name} holds {len(images)} images; a RefMod takes at most {limit}: prune the bin to {limit} images or fewer",
+                {"count": len(images), "limit": limit},
+            )
+
+    def apply(self, project, ctx, env) -> Applied:
+        bin_ = _bin(project, self.bin)
+        builder = self._builder(env)
+        cap = env.capacity(builder)
+        images = self._images(project, bin_)
+        name = bin_.slug or slugify(bin_.name) or bin_.id
+        subfolder = refmod_subfolder(project)
+        references: list[GenerationReference] = []
+        paths_by_slot: dict[str, str] = {}
+        for i, media in enumerate(images):
+            slot = cap.slot_node_ids[i] if i < len(cap.slot_node_ids) else None
+            references.append(GenerationReference(ref=f"src{i + 1}", media=media.id, handle=f"image{i + 1}", slot=slot, ordinal=i + 1))
+            if slot:
+                paths_by_slot[slot] = media.path
+        self._n = len(images)
+        self._rebuild = bool(bin_.refmod)
+        gen = Generation(
+            id=ids.new_id(ids.GENERATION),
+            bin=bin_.id,
+            kind="refmod",
+            ts=ctx.ts(),
+            workflow=builder,
+            references=references,
+            params={"refmod_name": name, "refmod_subfolder": subfolder, "refmod_root": Path(env.refmods_dir).as_posix()},
+            status="queued",
+            paths_by_slot=paths_by_slot,
+        )
+        return Applied(target=self.target(project), generation=gen)
+
+    def describe(self, project, before, after) -> str:
+        bin_ = project.bins_by_id.get(self.bin)
+        n = getattr(self, "_n", 0)
+        verb = "rebuild" if getattr(self, "_rebuild", False) else "build"
+        return f"{bin_.name if bin_ else self.bin} - {verb} refmod from {n} image{'s' if n != 1 else ''}"
+
+
 class ShotNeed(BaseModel):
     """A reference this shot is meant to render with that does not exist yet: the bin it will
     come from and what it is ("French over onto Sally"). The card says the shot is waiting on
@@ -1430,6 +1543,9 @@ class MarkTake(Command):
         # the agent's fail closes the user's card on the take: the card says why, so it needs a why
         if ctx.actor == "agent" and self.status == "fail" and not (self.note or "").strip():
             raise CommandRefused("bad_value", "a fail from the agent needs a note: what is wrong with the take (it shows on the closed card)")
+        # the user's fail is not the agent's to overturn: their word outranks its QC pass
+        if ctx.actor == "agent" and self.status == "pass" and media.qc is not None and media.qc.by == "user" and media.qc.status == "fail":
+            raise CommandRefused("user_failed", f"the user failed {self.media}: {media.qc.note or 'no reason given'}. Fix it and render a new take; do not pass this one")
 
     def apply(self, project, ctx, env) -> Applied:
         media = _media(project, self.media)
@@ -1512,6 +1628,8 @@ def _cascade_delete_media(project: Project, media_id: str) -> None:
             bin_.unseen = [m for m in bin_.unseen if m != media_id]
         if bin_.selected == media_id:
             bin_.selected = bin_.media[-1] if bin_.media else None
+        if bin_.refmod == media_id:
+            bin_.refmod = None
     project.media_by_id.pop(media_id, None)
     # a draft post is its video plus words: the video gone, the draft goes. An uploaded post is
     # the record of what went to the platform and stays
@@ -1551,6 +1669,8 @@ def _sweep_orphans(project: Project) -> int:
     for bin_ in project.bins_by_id.values():
         kept.update(bin_.media)
         kept.update(r.media for r in bin_.references)
+        if bin_.refmod:
+            kept.add(bin_.refmod)
     orphans = [m for m in project.media_by_id if m not in kept]
     for media_id in orphans:
         project.media_by_id.pop(media_id, None)
@@ -1612,14 +1732,21 @@ class PostMessage(Command):
     attachments: list[str] = []
     # ids of files uploaded for this note alone (the chat-files route); never project media
     files: list[str] = []
-    kind: Literal["user", "agent", "blocker"] = "user"
+    kind: Literal["user", "agent", "blocker", "report"] = "user"
     # what the user was looking at (bin + lead media); the names are filled here from the project
     context: MessageContext | None = None
+    # a report's second half: why the agent stopped (``text`` is what it achieved)
+    why: str | None = None
+    # the user's notes this post answers (agent only): the post lands and closes exactly these, in one
+    # step, so a reply cannot go out over a note that is still open
+    answers: list[str] = []
 
     def target(self, project: Project) -> ChangeTarget:
         return ChangeTarget(type="project", id=project.id)
 
     def check(self, project, ctx, env) -> None:
+        if self.answers and ctx.actor != "agent":
+            raise CommandRefused("wrong_actor", "only the agent's post answers notes")
         # a user's note may be a picture alone: what it carries is the message
         if not str(self.text).strip() and not (ctx.actor == "user" and (self.files or self.attachments)):
             raise CommandRefused("bad_value", "message text is empty")
@@ -1639,7 +1766,64 @@ class PostMessage(Command):
         if ctx.actor == "user" and self.kind != "user":
             raise CommandRefused("wrong_actor", "a user posts user messages")
         if ctx.actor == "agent" and self.kind == "user":
-            raise CommandRefused("wrong_actor", "an agent posts agent or blocker messages")
+            raise CommandRefused("wrong_actor", "an agent posts agent, blocker or report messages")
+        if self.kind == "report":
+            if not str(self.why or "").strip():
+                raise CommandRefused("bad_value", "a report says why you stopped (why), as well as what you achieved (text)")
+            check_no_raw_ids(project, self.why or "")
+        elif self.why is not None:
+            raise CommandRefused("bad_value", "why goes only on a report")
+
+
+class SetRenderPlan(Command):
+    """The renders the agent intends to send next, replacing any plan it had: one entry per
+    render, in order, each a bin and the settings it will go with (``{"quarter": true}``). An
+    empty list clears it. Nothing is queued; the bar counts them in its time until the GPU is
+    free. Each entry goes as a render for its bin is queued. Agent only; no feed line."""
+
+    name: ClassVar[str] = "set_render_plan"
+    items: list[PlannedRender] = []
+
+    def target(self, project: Project) -> ChangeTarget:
+        return ChangeTarget(type="project", id=project.id)
+
+    def check(self, project, ctx, env) -> None:
+        if ctx.actor != "agent":
+            raise CommandRefused("wrong_actor", "the render plan is the agent's")
+        for item in self.items:
+            _bin(project, item.bin)
+
+
+def consume_plan(project: Project, generations: list[Generation]) -> bool:
+    """A render was queued: the planned entry it fulfils (the first for its bin) is done. True
+    when the plan changed (the caller saves)."""
+    sess = project.agent_session
+    if sess is None or not sess.plan:
+        return False
+    changed = False
+    for gen in generations:
+        if gen.status == "held":
+            continue
+        at = next((i for i, item in enumerate(sess.plan) if item.bin == gen.bin), None)
+        if at is not None:
+            sess.plan = sess.plan[:at] + sess.plan[at + 1 :]
+            changed = True
+    return changed
+
+
+class AckReport(Command):
+    """The user has had the agent's report on screen: it stops waiting on them (the yellow
+    count). Nothing lands in the feed; the card stays as it was."""
+
+    name: ClassVar[str] = "ack_report"
+    message: str
+
+    def target(self, project: Project) -> ChangeTarget:
+        return ChangeTarget(type="project", id=project.id)
+
+    def check(self, project, ctx, env) -> None:
+        if ctx.actor != "user":
+            raise CommandRefused("wrong_actor", "the user sees the report; the agent posts it")
 
 
 class AnswerNotes(Command):
@@ -1652,6 +1836,10 @@ class AnswerNotes(Command):
     name: ClassVar[str] = "answer_notes"
     notes: list[str]
     did: str
+    # a reply the user typed on a take's card is a verdict in their words: the agent judges it
+    # ("fix the distorted hand" fails the take; "good, add a sound effect" keeps it) and the server
+    # applies that as the user's call. Required for such a note, ignored for any other
+    verdict: Literal["pass", "fail"] | None = None
 
     def target(self, project: Project) -> ChangeTarget:
         return ChangeTarget(type="project", id=project.id)
@@ -1851,6 +2039,8 @@ class SetSessionMode(Command):
         if self.mode is not None:
             project.agent_session.mode = self.mode
         if self.drafts is not None:
+            if self.drafts and not project.agent_session.drafts:
+                project.agent_session.drafts_since = ctx.ts()
             project.agent_session.drafts = self.drafts
         return Applied(target=self.target(project))
 
@@ -2294,7 +2484,9 @@ class CloneSequence(Command):
         name = _unique_sequence_name(project, f"{src.name} copy")
         copy_ = Sequence(
             id=ids.new_id(ids.SEQUENCE), name=name,
-            items=[SequenceItem.model_validate(_dump(i)) for i in src.items], agent=copy.deepcopy(src.agent), created=ctx.ts(), updated=ctx.ts(),
+            items=[SequenceItem.model_validate(_dump(i)) for i in src.items], agent=copy.deepcopy(src.agent),
+            # the sound layers too: the items' mixes are keyed by layer id and mean nothing without them
+            layers=[x.model_copy(deep=True) for x in src.layers], created=ctx.ts(), updated=ctx.ts(),
         )
         project.sequences = [*project.sequences, copy_]
         self._created = copy_.id
@@ -2575,6 +2767,9 @@ class SetItemAgent(Command):
         return f"{_seq_label(project, self.bin)} - agent settings: {'; '.join(bits)}"
 
 
+_LAYER_SETTING_KEYS = frozenset({"layer", "layers", "start_frame", "source_in_s"})
+
+
 class SetSequenceAgent(Command):
     """The agent's settings that span the whole sequence (a walla bed, room tone, music): merged
     key by key like an item's, with the same ``summary`` rule. Shown once, at the sequence
@@ -2593,6 +2788,15 @@ class SetSequenceAgent(Command):
         seq = _sequence(project, self.sequence)
         if not self.props:
             raise CommandRefused("bad_value", "no settings given")
+        # these settings are notes the export never reads: a layer written here would be stored and move nothing
+        layer_keys = sorted(k for k in self.props if k in _LAYER_SETTING_KEYS or k in {x.id for x in seq.layers})
+        if layer_keys:
+            raise CommandRefused(
+                "layer_setting",
+                f"{', '.join(layer_keys)}: the sequence settings are not a layer editor and the export does not read them; "
+                "place or move a sound layer with set_sequence_layer (the same id replaces it and keeps every item's mix)",
+                {"type": "sequence", "id": seq.id, "keys": layer_keys},
+            )
         _check_agent_summary(_merge_agent(seq.agent, self.props), where="the whole sequence", example="walla bed, 0.3s fade in at the start, 0.8s fade out at the end")
 
     def apply(self, project, ctx, env) -> Applied:
@@ -3345,6 +3549,7 @@ COMMANDS: dict[str, type[Command]] = {
         StartFromMedia,
         RecallGeneration,
         Generate,
+        BuildRefmod,
         ProposeShots,
         MarkTake,
         AddMediaToBin,
@@ -3353,6 +3558,8 @@ COMMANDS: dict[str, type[Command]] = {
         DeleteBin,
         SetProjectSettings,
         PostMessage,
+        SetRenderPlan,
+        AckReport,
         AnswerNotes,
         WithdrawChange,
         AddProjectRule,
@@ -3385,6 +3592,26 @@ def mode_token(sess: AgentSession | None) -> str | None:
     return sess.mode + ("+drafts" if sess.drafts else "")
 
 
+def mode_label(token: str | None) -> str:
+    """A ``mode_token`` as the panel names it: ``image_review+drafts`` is ``media cards, draft mode``.
+    Everything the agent is shown, and so everything it repeats to the user, uses these names."""
+    if not token:
+        return "-"
+    mode, _, drafts = token.partition("+")
+    return MODE_LABELS.get(mode, mode) + (", draft mode" if drafts else "")
+
+
+def mode_rules(sess: AgentSession | None) -> str | None:
+    """What the session's mode and drafts switch mean for the agent, in one line. Sent with every
+    command answer and inbox read (and with a ``mode_changed`` refusal), so the rules in force
+    come from the server on every call and never from what the agent remembers of the last switch."""
+    if sess is None or sess.status not in ("waiting", "live"):
+        return None
+    parts = [f"{MODE_LABELS.get(sess.mode, sess.mode)}: {MODE_MEANINGS.get(sess.mode, '')}"]
+    parts.append(f"drafts ON: {DRAFT_MEANING}" if sess.drafts else "drafts off: generations run at the quality each step needs")
+    return "; ".join(p for p in parts if p)
+
+
 def check_mode_gate(project: Project, command: Command, ctx: CommandContext) -> None:
     """The user changes the mode whenever they like, often right after a note. Every agent
     command that changes something carries the mode the agent last saw; if it is not the mode
@@ -3401,19 +3628,19 @@ def check_mode_gate(project: Project, command: Command, ctx: CommandContext) -> 
     if now is not None and now != ctx.seen_mode:
         raise CommandRefused(
             "mode_changed",
-            f"the session mode is {now} now (you last saw {ctx.seen_mode}): nothing was done; re-plan this step for {now}",
-            {"mode": now, "seen": ctx.seen_mode},
+            f"the session mode is {mode_label(now)} now (you last saw {mode_label(ctx.seen_mode)}): nothing was done; re-plan this step for {mode_label(now)}. Rules now -- {mode_rules(project.agent_session)}",
+            {"mode": now, "seen": ctx.seen_mode, "rules": mode_rules(project.agent_session)},
         )
 
 
-def check_session_gate(project: Project, command: Command, ctx: CommandContext, env: Env | None = None) -> None:
+def check_session_gate(project: Project, command: Command, ctx: CommandContext, env: Env | None = None, store: ProjectStore | None = None) -> None:
     """An agent needs a live session; connect needs a waiting one; the user never connects."""
     sess = project.agent_session
     if ctx.actor != "agent":
         if isinstance(command, ConnectSession):
             raise CommandRefused("wrong_actor", "only the agent connects a session")
         return
-    if isinstance(command, (PostMessage, AnswerNotes)) and not ctx.bypass_gates:
+    if isinstance(command, (PostMessage, AnswerNotes, SetRenderPlan)) and not ctx.bypass_gates:
         # talking still needs to be in the right room: one agent drives many projects, and a
         # post carrying another project's session id is the leak, refused rather than logged
         if not sess or sess.status != "live":
@@ -3422,7 +3649,7 @@ def check_session_gate(project: Project, command: Command, ctx: CommandContext, 
             raise CommandRefused("wrong_session", f"session {ctx.session} is not this project's live session ({sess.id}); you are in the wrong project")
         check_mode_gate(project, command, ctx)
         return
-    if isinstance(command, (PostMessage, AnswerNotes)):
+    if isinstance(command, (PostMessage, AnswerNotes, SetRenderPlan)):
         return
     if isinstance(command, StartSession):
         raise CommandRefused("wrong_actor", "only the user starts a session")
@@ -3461,6 +3688,12 @@ def check_session_gate(project: Project, command: Command, ctx: CommandContext, 
         raise CommandRefused("propose_render", "a render is approved after it lands, not before; propose it with propose_shots, or run it and the take is the card in a review mode")
     if isinstance(command, Generate) and sess.mode == "manual" and not command.requested:
         raise CommandRefused("propose_first", "a manual session renders only what the user approved on a propose_shots card; propose it first")
+    # the setting in force when the render goes is what counts, not the one the user asked
+    # under: drafts switched on after their last word makes their full-quality ask a draft now
+    if store is not None and isinstance(command, Generate) and sess.drafts and command.requested and sess.drafts_since and command.full_quality(project, env or Env()):
+        said = [m.ts for m in store.read_messages(project) if m.session == sess.id and m.kind in ("user", "decision")]
+        if not said or max(said) < sess.drafts_since:
+            _to_draft(project, command, env or Env())
     # drafts run; the step up to full quality is the user's call, asked on a card first
     if isinstance(command, Generate) and sess.drafts and not command.requested and command.full_quality(project, env or Env()):
         raise CommandRefused(
@@ -3506,6 +3739,18 @@ def check_inbox_gate(store: ProjectStore, project: Project, command: Command, ct
                 f"{len(unread)} item(s) arrived while you {verb}; read them, then post and answer with all of them in view",
                 {"messages": [m.model_dump(mode="json") for m in unread], "cursor": cursor},
             )
+        if isinstance(command, PostMessage):
+            # reading a note is not answering it: a post over a note still open is the reply that
+            # ignores it. The post names the notes it answers (it closes them), or it waits
+            named = set(command.answers)
+            left = [m for m in open_notes(store, project) if m.id not in named]
+            if left:
+                raise CommandRefused(
+                    "notes_open",
+                    f"{len(left)} of the user's note(s) are still open: {' '.join(m.id for m in left)}. A post answers them: name each with --answers <id>, "
+                    "or close it with `answer <id> --did ...` first; do not reply around a note",
+                    {"notes": [{"id": m.id, "text": m.text or m.note, "kind": m.kind} for m in left]},
+                )
         return
     # the gate keeps the agent from pre-empting the user's answer; a render the user asked for
     # out loud (``requested``) is that answer
@@ -3532,6 +3777,40 @@ def check_inbox_gate(store: ProjectStore, project: Project, command: Command, ct
 
 # the renders each mode turns into a card; a mode not listed asks about none
 MODE_ASKS: dict[str, tuple[Kind, ...]] = {"video_review": ("video",), "image_review": ("image", "video")}
+
+
+def _to_draft(project: Project, command: "Generate", env: Env) -> None:
+    """Every cheap setting the bin's workflow has, on the render about to go: quarter size on a
+    video with a canvas, the workflow's own draft switch. Said in the result's warnings."""
+    bin_ = project.bins_by_id.get(command.bin)
+    if bin_ is None:
+        return
+    cap = env.capacity(bin_.workflow)
+    params = dict(command.params)
+    if env.kind(bin_.workflow) == "video" and cap.supports_size:
+        params["quarter"] = True
+    if cap.supports_draft:
+        params["draft"] = True
+    command.params = params
+    command._drafted = [{"kind": "drafts_on", "handle": "", "detail": "draft mode went on after the user asked for this render: it goes as a draft; a full-quality render is a card (propose it)"}]
+
+
+def settle_render_card(store: ProjectStore, project: Project, gen: Generation, now: str | None = None) -> Message | None:
+    """A render landed: the session's mode **now** decides whether its take is a card, not the
+    mode it was queued under. The agent's render queued in full auto, landing after the user
+    switched to video cards, comes back as a card for their verdict. Returns the feed line."""
+    sess = project.agent_session
+    if sess is None or sess.status not in ("waiting", "live") or not gen.outputs:
+        return None
+    if gen.kind not in MODE_ASKS.get(sess.mode, ()):
+        return None
+    change = next((c for c in reversed(list(store.read_changes(project).values())) if c.generation == gen.id and c.command == "generate"), None)
+    if change is None or change.actor != "agent" or change.session != sess.id or change.decision is not None:
+        return None
+    carded = change.model_copy()
+    carded.decision = Decision(status="pending")
+    store.append_change(project, carded)
+    return _post(store, project, "change", carded.description, change=carded.id, ts=now or utc_now())
 
 
 def _check_verdict_gate(store: ProjectStore, project: Project, command: Command, env: Env) -> None:
@@ -3625,6 +3904,44 @@ def open_notes(store: ProjectStore, project: Project) -> list[Message]:
     return notes
 
 
+def _newer_take_hint(store: ProjectStore, project: Project, bin_: Bin | None, media: Media | None) -> str:
+    """The note was typed with ``media`` on screen. When the bin has a newer take, say so: the user
+    often means the newest take, whose card is the open one, while the screen still shows an old one."""
+    if bin_ is None or media is None or media.id not in bin_.media:
+        return ""
+    newer = [project.media_by_id[i] for i in bin_.media[bin_.media.index(media.id) + 1:] if i in project.media_by_id]
+    newer = [m for m in newer if m.origin is not None and m.origin.type in TAKE_ORIGINS and m.origin.bin == bin_.id]
+    if not newer:
+        return ""
+    latest = newer[-1]
+    gens = {g.id: g for g in store.read_generations(project)}
+    card = next((c for c in store.read_changes(project).values()
+                 if c.generation and c.decision is not None and c.decision.status in ("pending", "proposed", "replied")
+                 and (g := gens.get(c.generation)) is not None and latest.id in g.outputs), None)
+    qc = f"agent QC: {latest.qc.status}" if latest.qc is not None else "agent QC: none yet"
+    return (
+        f"the take on screen is {_media_label(bin_, media)}, but the bin's newest is {_media_label(bin_, latest)} ({latest.id}; {qc}"
+        + (", its card is open" if card is not None else "")
+        + '): "that" / "this" may mean the newest; if the note is not clearly about the one on screen, treat it as about the newest'
+    )
+
+
+def card_reply_take(store: ProjectStore, project: Project, message: Message) -> tuple[Change, str] | None:
+    """A note that is the user's reply typed on a take's card: ``(the card's change, the take's media id)``.
+    Such a note is a verdict in words, so answering it takes ``--verdict pass|fail``."""
+    if message.kind != "decision" or message.status != "replied" or not message.change:
+        return None
+    change = store.read_changes(project).get(message.change)
+    if change is None:
+        return None
+    take = _is_take_change(change)
+    if not take and change.command == "generate" and change.generation:
+        # a render's card: its take is what the generation made
+        gen = next((g for g in store.read_generations(project) if g.id == change.generation), None)
+        take = gen.outputs[0] if gen is not None and gen.outputs else None
+    return (change, take) if take and take in project.media_by_id else None
+
+
 def message_file(store: ProjectStore, project: Project, file_id: str) -> MessageFile:
     """The record for a file uploaded to the chat, read from the file itself (``<id>_<name>``)."""
     path = store.chat_file(project, file_id)
@@ -3648,7 +3965,7 @@ def execute(
     env: Env | None = None,
 ) -> CommandResult:
     env = env or Env()
-    check_session_gate(project, command, ctx, env)
+    check_session_gate(project, command, ctx, env, store)
     check_inbox_gate(store, project, command, ctx, env)
     command.check(project, ctx, env)
     now = ctx.ts()
@@ -3670,19 +3987,52 @@ def execute(
                 sequence=seq.id if seq is not None else None,
                 sequence_name=seq.name if seq is not None else "",
                 position=position,
+                hint=_newer_take_hint(store, project, bin_, media) if ctx.actor == "user" else "",
             )
         if ctx.actor == "agent" and not command.files:
             # the same words again: a retry of a post that went through (a chained call whose
             # other half was refused reads as "nothing ran"). Said once; the answer says so
-            said = next((m for m in reversed(store.read_messages(project)) if m.kind in ("agent", "blocker")), None)
+            said = next((m for m in reversed(store.read_messages(project)) if m.kind in ("agent", "blocker", "report")), None)
             if said is not None and said.kind == command.kind and said.text == command.text.strip() and list(said.attachments) == list(command.attachments):
                 return CommandResult(
                     project=project,
                     warnings=[{"kind": "already_posted", "detail": f"{said.id} at {said.ts} says exactly this; not posted again"}],
                 )
+        if ctx.actor == "agent" and command.answers:
+            sess = project.agent_session
+            notes = {m.id: m for m in store.read_messages(project) if is_note(m) and m.session == sess.id}
+            for note in command.answers:
+                if note not in notes:
+                    raise CommandRefused("unknown_id", f"no user note {note} in this session", {"type": "message", "id": note})
+                if card_reply_take(store, project, notes[note]):
+                    raise CommandRefused("verdict_required", f"{note} is the user's reply on a take's card: judge it first with `answer {note} --verdict pass|fail --did ...`")
         files = [message_file(store, project, f) for f in dict.fromkeys(command.files)]
-        msg = _post(store, project, command.kind, command.text.strip(), ts=now, attachments=list(command.attachments), files=files, context=context)
+        extra = {"note": command.why.strip()} if command.kind == "report" and command.why else {}
+        if command.kind == "report" and project.agent_session is not None and project.agent_session.plan:
+            # stopped with the goal reached: nothing more is coming
+            project.agent_session.plan = []
+            store.save(project)
+        msg = _post(store, project, command.kind, command.text.strip(), ts=now, attachments=list(command.attachments), files=files, context=context, **extra)
+        if ctx.actor == "agent" and command.answers:
+            sess = project.agent_session
+            for note in dict.fromkeys(command.answers):
+                sess.answered[note] = command.text.strip()[:200]
+            store.save(project)
         return CommandResult(project=project, messages=[msg])
+
+    if isinstance(command, SetRenderPlan):
+        project.agent_session.plan = [item.model_copy(deep=True) for item in command.items]
+        store.save(project)
+        return CommandResult(project=project)
+
+    if isinstance(command, AckReport):
+        sess = project.agent_session
+        if sess is None or not any(m.id == command.message and m.kind == "report" for m in store.read_messages(project)):
+            raise CommandRefused("unknown_id", f"no report {command.message}", {"type": "message", "id": command.message})
+        if sess.report_seen != command.message:
+            sess.report_seen = command.message
+            store.save(project)
+        return CommandResult(project=project)
 
     if isinstance(command, AnswerNotes):
         sess = project.agent_session
@@ -3690,10 +4040,38 @@ def execute(
         for note in command.notes:
             if note not in known:
                 raise CommandRefused("unknown_id", f"no user note {note} in this session", {"type": "message", "id": note})
+        by_id = {m.id: m for m in store.read_messages(project)}
+        card_replies = {n: r for n in dict.fromkeys(command.notes) if (r := card_reply_take(store, project, by_id[n]))}
+        if card_replies and command.verdict is None:
+            first = next(iter(card_replies))
+            raise CommandRefused(
+                "verdict_required",
+                f"{' '.join(card_replies)} {'is' if len(card_replies) == 1 else 'are'} the user's reply on a take's card, a verdict in their words. "
+                f"Judge it by what they wrote: a problem or a fix to make fails the take, `answer {first} --verdict fail --did ...`; keep-it with something else to do passes it, "
+                f"`--verdict pass`. Then do what the note asks",
+                {"notes": list(card_replies)},
+            )
+        messages: list[Message] = []
+        changes: list[Change] = []
+        uctx = CommandContext(actor="user", session=ctx.session, now=ctx.now)
+        for note, (change, take) in card_replies.items():
+            said = by_id[note].note or by_id[note].text
+            if command.verdict == "fail":
+                # the user's fail, from their own words: the card stays open (replied), the take reads failed
+                mark = MarkTake(media=take, status="fail", note=said)
+                mark.check(project, uctx, env)
+                res = _apply_and_log(store, project, mark, uctx, env, now=now, announce=False)
+                messages.extend(res.messages)
+            else:
+                # a bare approve: with a note decide() would turn it back into a reply; their words
+                # stay on the reply message, and the agent does what they ask next
+                res = decide(store, project, change.id, "approve", None, uctx, env=env)
+                messages.extend(res.messages)
+                changes.extend([c for c in (res.change, *res.changes) if c is not None])
         for note in dict.fromkeys(command.notes):
             sess.answered[note] = command.did.strip()
         store.save(project)
-        return CommandResult(project=project)
+        return CommandResult(project=project, messages=messages, changes=changes)
 
     if isinstance(command, WithdrawChange):
         return _withdraw(store, project, command, ctx, now=now)
@@ -4027,7 +4405,7 @@ def _apply_and_log(
     elif announce and ctx.actor == "user" and live:
         messages.append(_post(store, project, "system", f"you: {change.description}", change=change.id, ts=now))
 
-    warnings = [w.to_dict() for w in (applied.assembled.warnings if applied.assembled else applied.warnings)] + list(getattr(command, "_dropped", []) or []) + card_warnings
+    warnings = [w.to_dict() for w in (applied.assembled.warnings if applied.assembled else applied.warnings)] + list(getattr(command, "_dropped", []) or []) + list(getattr(command, "_drafted", []) or []) + card_warnings
     made = getattr(command, "_bin", None) or getattr(command, "_created", None)
     if isinstance(command, (CreateSequence, CloneSequence)):
         # the id made is a sequence's, and the caller goes there, not to a bin

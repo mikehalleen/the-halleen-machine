@@ -77,7 +77,9 @@ export type SessionMode = AgentSession["mode"];
 // Narrow unions lifted from the generated fields so screens can name them.
 export type MediaType = Media["type"];
 /** What a workflow makes, and so what a generation is. A bin has no kind of its own. */
-export type Kind = WorkflowInfo["kind"];
+/** What a bin's recipe makes. A RefMod builder is a workflow too (`WorkflowInfo.kind` "refmod")
+ * but never a bin's kind; the Build RefMod chip runs it. */
+export type Kind = Exclude<WorkflowInfo["kind"], "refmod">;
 export type Actor = QcMark["by"];
 export type SubLabel = NonNullable<ReferenceOut["sub_label"]>;
 

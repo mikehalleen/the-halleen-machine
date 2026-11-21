@@ -1127,11 +1127,16 @@ def run_generation(spec_path, status_file_override=None):
         graph = jload(wf_path)
 
         # References: tagged image slots keyed by node id, then frame anchors and video slots.
-        slots = wc.discover_image_reference_slots(graph)
+        slots = wc.discover_image_reference_slots(graph, max_slots=wc.MAX_IMAGE_REFERENCE_SLOTS_THM)
         wc.clear_tagged_reference_nodes(graph)
         wc.clear_tagged_video_reference_nodes(graph)
         if slots:
             wc.inject_reference_slot_paths(graph, slots, paths_by_slot)
+        if wc.has_refmod_create(graph):
+            # a builder's loaders feed the extractor's optional ref_image_N inputs: an empty one
+            # has to leave the graph (muting is ignored by the API), as a video loader does
+            wc.deactivate_empty_reference_loaders(graph, controls=(wc.IMAGE_REFERENCE,))
+            slots = [s for s in slots if s.node_id in graph]
         discovery = wc.discover_reference_wiring_order(graph)
         if slots:
             wc.patch_discovery_roles_from_slots(discovery, slots)
@@ -1146,6 +1151,16 @@ def run_generation(spec_path, status_file_override=None):
         wc.inject_video_reference_slot_paths(graph, wc.discover_video_reference_slots(graph), paths_by_slot)
         # image slots are muted above by their own rules; an empty video loader has to leave the graph
         wc.deactivate_empty_reference_loaders(graph, controls=(wc.VIDEO_REFERENCE,))
+        # a RefMod builder (THM-RefModCreate): the file it saves is the generation's output
+        refmod_file = None
+        if wc.has_refmod_create(graph):
+            refmod_name = str(params.get("refmod_name") or "").strip()
+            refmod_sub = str(params.get("refmod_subfolder") or "").strip().strip("/")
+            refmod_root = str(params.get("refmod_root") or "").strip()
+            if not (refmod_name and refmod_root):
+                raise ValueError("a RefMod build needs params.refmod_name and params.refmod_root")
+            wc.set_refmod_create(graph, refmod_name, refmod_sub)
+            refmod_file = os.path.join(refmod_root, *(refmod_sub.split("/") if refmod_sub else []), refmod_name + ".safetensors")
 
         # Wildcards are rolled here, once, before anything else reads the text: ComfyUI is sent
         # a settled prompt, never a {a|b|c}, and each take drawn from the same recipe rolls its
@@ -1220,7 +1235,15 @@ def run_generation(spec_path, status_file_override=None):
             raise RuntimeError(f"ComfyUI prompt {pid} failed: {err}")
 
         found = comfy_history.extract_history_outputs(entry, out_root, prompt_id=pid, label=label)
-        if not found:
+        if refmod_file is not None:
+            # the extractor saves under models/refmods, outside the output root: history never
+            # lists it, so the file itself is the proof the build landed
+            if wait_for_file_stable(refmod_file, timeout_s=30.0):
+                found = [{"path": refmod_file, "node_id": "", "prompt_id": str(pid), "label": "refmod"}]
+                print(f"[REFMOD] saved {refmod_file}")
+            else:
+                raise RuntimeError(f"ComfyUI finished prompt {pid} but no RefMod file appeared at {refmod_file}")
+        elif not found:
             print(f"[WARN] history reported no outputs for {pid}; falling back to newest file by mtime")
             newest = _newest_by_prefix(output_dir, prefix, IMAGE_EXTS)
             if newest:

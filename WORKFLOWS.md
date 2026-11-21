@@ -406,6 +406,7 @@ Bundled legacy workflow [`workflows/i2v_base.json`](workflows/i2v_base.json) sta
 | Start keyframe | `THM-StartFrame` (alias `THM-StartImage`) | — | `LoadImage.image` |
 | End keyframe | `THM-EndFrame` (alias `THM-EndImage`) | — | `LoadImage.image` |
 | Video reference | `THM-VideoReference` | `THM-ReferenceVideo` (transposed spelling, accepted) | clip path on the loader (`video` / `file` / `filename` / `path`); duplicate bare titles, one per slot, ordered by node id. THM only; the 1.x app ignores it |
+| RefMod slots | `THM-RefMods` | — | `mod_N` names (`thm/<project>/<bin>`) on a `MiniMaxH3RefModsLoader`, `strength_N` reset to 1.0; with no RefMod bound the `MiniMaxH3RefModApply` it feeds is bypassed and the loader dropped. THM only; see [RefMods](#refmods-minimax-h3) |
 
 Workflows may export **both** frame loaders wired into `THM-VideoGenerator`. At run time THM configures open vs closed use:
 
@@ -540,6 +541,24 @@ When **`show_workflow_capabilities`** is enabled (workspace `features.show_workf
 Unlike the keyframe panel, this scan uses the project **Default video workflow** from Generation Defaults (`project.inbetween_generation.video_workflow_json`), not the keyframe workflow dropdown. It runs [`scan_video_workflow_file`](src/workflow_capabilities.py) + [`format_video_capabilities_markdown`](src/workflow_capabilities.py), aligned with [`discover_video_capabilities`](scripts/workflow_controls.py) and the **`[VIDEO]`** console lines from [`run_video.py`](scripts/run_video.py) (LoRA mode, frame I/O, sampler path, seed targets). It does **not** show image-only sections (reference wiring, 2CHAR, image generation settings, or image “Not in workflow” lists).
 
 **`show_generation_info`** is separate: it controls **Generations → Seed** visibility in the Editor (keyframe seed from the keyframe workflow; in-between seed from the same project default video workflow scan). You can enable one flag without the other.
+
+## RefMods (MiniMax H3)
+
+A **RefMod** is a MiniMax H3 reference pre-encoded once with the H3 video VAE and saved as a small
+`.safetensors` latent under ComfyUI's `models/refmods/` (community node pack
+[ComfyUI-MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod); MiniMax H3 only, no
+equivalent for LTX, WAN or the API models). THM builds one per bin from every image in the bin's
+gallery and other bins bind it as a reference, instead of binding the images one by one.
+
+| Where | Tag | Class | What THM does |
+|---|---|---|---|
+| Video graph (consumer) | `THM-RefMods` | `MiniMaxH3RefModsLoader` | Writes each bound RefMod's loader name onto `mod_1`.. in reference order, `strength_N` 1.0, the rest `(none)`. Slot count = the `mod_N` inputs the saved graph carries (eight when none are saved). Wire its `mods` into a `MiniMaxH3RefModApply` sitting on the CONDITIONING between `MiniMaxH3ReferenceToVideo` and the guider; with no RefMod bound THM bypasses the Apply node and drops the loader, so the graph renders plain and runs even without the pack installed. `workflows_video/minimax_h3.json` carries both. |
+| Builder graph (`workflows_refmod/`) | `THM-RefModCreate` | `MiniMaxH3RefModExtract` | Writes `name` (the bin's slug), `subfolder` (`thm/<project-slug>`) and `save=true`; the bin's images go in through duplicate bare `THM-ImageReference` loaders wired to the extractor's autogrow input (`refs_image.ref_image_0`.., as the API prompt spells it; empty ones leave the graph). The saved file, `<refmods root>/thm/<project>/<bin>.safetensors`, is the generation's output; THM lands it as the bin's RefMod (`bin.refmod`), never as a take. `workflows_refmod/minimax_h3_refmod_build.json` is the one shipped; a builder is a tool, never offered as a bin's workflow. |
+
+- **Root.** `[paths] refmods` in `config.toml`, else `<[comfyui] install_path>/models/refmods`. Without either, `build_refmod` is refused (`refmods_unconfigured`).
+- **Prompt.** A RefMod has **no token**: the latent rides the conditioning and the model binds it to the subject the prompt describes. Its `@mara.refmod` mention rewrites to the bin's plain name, and when the source bin has a description THM adds a prelude line `Mara: <description>`; write a `<Subject n> Mara, <traits>` line as the H3 prompt guide asks. `<Picture n>` numbering is unaffected.
+- **Whole bin, one RefMod.** Every image in the gallery goes in, in gallery order; more than the builder's slots (eight) is refused (`too_many_images`): prune the bin. A rebuild overwrites the same file and updates the same media record, so bound references keep working; the bin screen marks the RefMod **stale** when the gallery's image set has changed since the build.
+- **Prerequisite.** The pack's node input names above follow its README (v0.2.6, "under construction"); check `GET /object_info/MiniMaxH3RefModsLoader`, `MiniMaxH3RefModApply` and `MiniMaxH3RefModExtract` against the two graphs after installing or updating it. Audio (voice) RefMods are deliberately not used: voice belongs to H3's native `<Audio N>` reference input.
 
 ## Partner API nodes (`THM-PartnerNode`)
 

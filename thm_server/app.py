@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from thm_core import CoreSettings, Env, ProjectStore, load_core_settings, youtube
 from thm_core.config import REPO_ROOT
@@ -16,7 +17,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from . import agent_activity
-from .deps import HEADER_ACTOR, HEADER_DOING, HEADER_SESSION, ServerState, is_private
+from .deps import HEADER_ACTOR, HEADER_DOING, HEADER_LISTENER, HEADER_SESSION, ServerState, is_private
 from .errors import error_body, install_handlers
 from .events import EventBus
 from .exports import ExportManager
@@ -24,7 +25,7 @@ from .uploads_youtube import UploadManager
 from .youtube_connect import ConnectManager
 from .jobs import JobManager
 from .registry import ProjectRegistry
-from .routes import agent, chat_files, clips, commands, enhance, events, jobs, loras, media, posts, projects, sequences, uploads, workflows
+from .routes import agent, chat_files, clips, commands, enhance, events, jobs, lessons, loras, media, posts, projects, sequences, uploads, workflows
 from .static import mount_spa
 
 VERSION = "0.5.0"
@@ -45,7 +46,7 @@ def create_app(
     st = ServerState(
         settings=settings,
         store=store,
-        env=Env(workflows_dir=Path(settings.workflows_dir), loras_dir=settings.loras_dir),
+        env=Env(workflows_dir=Path(settings.workflows_dir), loras_dir=settings.loras_dir, refmods_dir=settings.refmods_dir),
         registry=registry,
         bus=bus,
         jobs=JobManager(store=store, registry=registry, bus=bus, settings=settings, **(jobs_kwargs or {})),
@@ -60,6 +61,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         Path(settings.projects_dir).mkdir(parents=True, exist_ok=True)
+        # the render-time defaults: built from the history on disk the first time, off the loop
+        await run_in_threadpool(st.jobs.estimator.defaults)
         await st.jobs.reconcile()
         yield
         await st.exports.shutdown()
@@ -87,7 +90,9 @@ def create_app(
         handler runs, and leaves no heartbeat behind."""
         if (request.headers.get(HEADER_ACTOR) or "").strip().lower() == "agent":
             agent_activity.note_server(st)
-            target = agent_activity.path_slug(request.url.path)
+            if (request.headers.get(HEADER_LISTENER) or "").strip() == "1":
+                agent_activity.note_listener(st)
+            target =agent_activity.path_slug(request.url.path)
             if target and is_private(st, target):
                 return JSONResponse(error_body("private_project", "this project is private; the agent cannot see it"), status_code=403)
             slug, phrase = agent_activity.describe_path(request.method, request.url.path)
@@ -117,6 +122,7 @@ def create_app(
     app.include_router(posts.channel_router)
     app.include_router(posts.server_router)
     app.include_router(enhance.router)
+    app.include_router(lessons.router)
     app.include_router(events.router)
     mount_spa(app, Path(web_dist) if web_dist else REPO_ROOT / "web" / "dist")
     return app

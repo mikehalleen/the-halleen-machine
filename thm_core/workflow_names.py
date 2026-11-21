@@ -14,14 +14,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = (REPO_ROOT / "workflows").resolve()
 
 # A workflow's kind is the folder it sits in, not anything read out of its graph: whatever is
-# copied into workflows_image/ is offered as an image model, workflows_video/ as a video one.
-# Both are siblings of whichever workflows dir is in play, so a test or a second install keeps
-# its own set rather than reaching into the repo's.
-WORKFLOW_KIND_DIRNAMES = {"image": "workflows_image", "video": "workflows_video"}
+# copied into workflows_image/ is offered as an image model, workflows_video/ as a video one,
+# and workflows_refmod/ holds the RefMod builders (never offered as a bin's workflow). All are
+# siblings of whichever workflows dir is in play, so a test or a second install keeps its own
+# set rather than reaching into the repo's.
+WORKFLOW_KIND_DIRNAMES = {"image": "workflows_image", "video": "workflows_video", "refmod": "workflows_refmod"}
+# the kinds a bin's recipe may be: a RefMod builder is a tool, not a model
+BIN_WORKFLOW_KINDS = ("image", "video")
 
 
 def workflow_kind_dirs(workflows_dir: Path | str | None = None) -> dict[str, Path]:
-    """``{"image": .../workflows_image, "video": .../workflows_video}``. Neither need exist."""
+    """``{"image": .../workflows_image, "video": .../workflows_video, "refmod": .../workflows_refmod}``. None need exist."""
     base = Path(workflows_dir or WORKFLOWS_DIR)
     return {kind: base.parent / name for kind, name in WORKFLOW_KIND_DIRNAMES.items()}
 
@@ -51,8 +54,8 @@ def resolve_curated_workflow(workflow_name: str | None, workflows_dir: Path | st
 
 
 def workflow_kind_for_path(path: Path | str, workflows_dir: Path | str | None = None) -> str | None:
-    """``"image"``/``"video"`` for a file in a kind folder; ``None`` for one in the legacy flat
-    folder, whose kind still has to be guessed from the graph."""
+    """``"image"``/``"video"``/``"refmod"`` for a file in a kind folder; ``None`` for one in the
+    legacy flat folder, whose kind still has to be guessed from the graph."""
     parent = Path(path).resolve().parent
     for kind, kind_dir in workflow_kind_dirs(workflows_dir).items():
         if parent == kind_dir.resolve():

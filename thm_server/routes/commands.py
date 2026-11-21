@@ -16,11 +16,11 @@ from starlette.concurrency import run_in_threadpool
 
 from thm_core import Change, CommandContext, Generation, Media, Message, Project, ProjectStore, close_pending, decide, execute, parse_command, resolve_comfy
 from thm_core import youtube
-from thm_core.commands import mode_token, open_notes
+from thm_core.commands import consume_plan, mode_rules, mode_token, open_notes
 
 from .. import agent_activity
 from ..deps import ServerState, actor_context, state
-from ..derive import moved_items, feed_entries
+from ..derive import moved_items, feed_entries, pending_changes, qc_owed
 from ..errors import ApiError
 from ..publish import publish_result
 from ..recover import sweep_bin
@@ -131,10 +131,13 @@ def _uploads_to_start(result) -> list[str]:
     return out
 
 
-def _out(result, version: int) -> CommandResultOut:
+def _out(st: ServerState, result, version: int) -> CommandResultOut:
+    sess = result.project.agent_session
     return CommandResultOut(
         change=result.change, generation=result.generation, warnings=result.warnings, messages=result.messages, project_version=version,
-        changes=result.changes, generations=result.generations, bin=result.bin, sequence=result.sequence, post=result.post, mode=mode_token(result.project.agent_session),
+        changes=result.changes, generations=result.generations, bin=result.bin, sequence=result.sequence, post=result.post, mode=mode_token(sess),
+        rules=mode_rules(sess), pending_cards=pending_changes(st.store, result.project) if sess is not None else None,
+        qc_owed=qc_owed(st.store, result.project),
     )
 
 
@@ -183,6 +186,8 @@ async def run_command(slug: str, name: str, request: Request):
             agent_activity.note(st, slug, agent_activity.CONNECTING, session=held)
         # a batch the user asked for out loud queues every render it made; a held one waits for release
         jobs = [st.jobs.prepare(slug, project, gen, queued_by=ctx.actor) for gen in result.all_generations() if gen.status != "held"]
+        if consume_plan(project, result.all_generations()):
+            st.store.save(project)
         for media in to_unlink:
             if media.id not in project.media_by_id:  # a delete_bin keeps media something else still holds
                 unlink_upload_file(st.store, project, media)
@@ -192,7 +197,7 @@ async def run_command(slug: str, name: str, request: Request):
     _publish(st, slug, project, result, version)
     for job in jobs:
         st.jobs.launch(job)
-    return _out(result, version)
+    return _out(st, result, version)
 
 
 @router.post("/changes/{change_id}/decision", response_model=CommandResultOut)
@@ -211,13 +216,15 @@ async def decide_change(slug: str, change_id: str, body: DecisionBody, request: 
         result = await run_in_threadpool(decide, st.store, project, change_id, body.action, body.note, ctx, env=st.env, items=items, hold=body.hold, files=body.files)
         # an approved proposal is the agent's render (a batch's, its renders); the user only let it through
         jobs = [st.jobs.prepare(slug, project, gen, queued_by="agent") for gen in result.all_generations() if gen.status != "held"]
+        if consume_plan(project, result.all_generations()):
+            st.store.save(project)
         for post_id in _uploads_to_start(result):
             st.uploads.start(slug, project, post_id, CommandContext(actor="agent", session=project.agent_session.id if project.agent_session else None))
         version = st.registry.touch(slug)
     _publish(st, slug, project, result, version)
     for job in jobs:
         st.jobs.launch(job)
-    return _out(result, version)
+    return _out(st, result, version)
 
 
 @router.post("/changes/close-pending", response_model=ClosePendingOut)
@@ -266,7 +273,11 @@ async def inbox(slug: str, request: Request, cursor: int = 0):
     st = state(request)
     project = st.registry.get(slug)
     messages, next_cursor = st.store.read_inbox(project, cursor)
-    return InboxOut(messages=messages, cursor=next_cursor, mode=mode_token(project.agent_session))
+    sess = project.agent_session
+    return InboxOut(
+        messages=messages, cursor=next_cursor, mode=mode_token(sess), rules=mode_rules(sess),
+        pending_cards=pending_changes(st.store, project) if sess is not None else None, qc_owed=qc_owed(st.store, project),
+    )
 
 
 @router.get("/notes", response_model=NotesOut)
@@ -303,7 +314,7 @@ async def resume(slug: str, request: Request):
             continue
         b = project.bins_by_id.get(gen.bin)
         cut_off.append(InterruptedOut(generation=gen.id, bin=gen.bin, bin_name=b.name if b else "", ts=gen.ts, why=why))
-    posts = [m for m in st.store.read_messages(project) if m.kind in ("agent", "blocker")]
+    posts = [m for m in st.store.read_messages(project) if m.kind in ("agent", "blocker", "report")]
     return ResumeOut(
         mode=mode_token(project.agent_session),
         open_notes=open_notes(st.store, project),

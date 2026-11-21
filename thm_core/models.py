@@ -8,7 +8,8 @@ deliverable until a sequence (later) says so.
 Schema 5: a reference's handle carries the media file's extension and prompts address it with
 an ``@`` prefix (``@mara.png``, ``@mara.mp4``, ``@mara.png.2``); see ``slug``.
 
-Schema 6: a bin's name is its title and its handle base is a separate frozen ``slug``; a bin
+Schema 6: a bin's name is its title and its handle base is a separate ``slug`` (an asset's follows its
+title; a shot's is its number); a bin
 made as a shot carries a permanent ``shot`` number (``store.upgrade_v5``).
 
 Schema-3 files upgrade in ``store.upgrade_v3``, schema-4 in ``store.upgrade_v4``, schema-5 in
@@ -28,10 +29,15 @@ SCHEMA_VERSION = 6
 
 Actor = Literal["user", "agent"]
 # audio is ordinary media in a bin (a song, a voice line, a bed) with a player and no picture;
-# it is never a sequence item or a generation reference, and no workflow makes it
-MediaType = Literal["image", "video", "audio"]
-# what a workflow makes, and so what a generation is; there is no container kind any more
-Kind = Literal["image", "video"]
+# it is never a sequence item or a generation reference, and no workflow makes it.
+# refmod is a MiniMax H3 RefMod: the bin's images pre-encoded once into a small .safetensors
+# latent under ComfyUI's models/refmods/. It is a media record so it can be bound as a reference
+# like any other, but it is held on the bin (``Bin.refmod``), never in its gallery, and has no
+# picture of its own.
+MediaType = Literal["image", "video", "audio", "refmod"]
+# what a workflow makes, and so what a generation is; there is no container kind any more.
+# ``refmod`` is a builder graph (workflows_refmod/) that makes a RefMod from a bin's images.
+Kind = Literal["image", "video", "refmod"]
 
 # Tags say what a bin is for; the explorer filters on them. These four are always offered
 # (1.x's characters, poses, settings and styles); a project's vocabulary is these plus
@@ -102,15 +108,16 @@ class Bin(Record):
     """
 
     id: str
-    # the title: what the bin is about ("he agrees", "Jim", "Desert flat"), editable any time
-    # and never a handle, so retitling rewrites no prompt
+    # the title: what the bin is about ("he agrees", "Jim", "Desert flat"), editable any time.
+    # On an asset bin the handle base follows it (see slug); a shot's title is just a title
     name: str
     # a shot's permanent number, minted from the project's "shot" counter when a bin is created
     # as a shot and never reused or renumbered; None on an asset bin (a character, a plate, a
     # reference clip). Where it sits in the cut is a third thing, kept by the sequence
     shot: int | None = None
-    # the handle base prompts address it by (@shot-18.png, @mara.png): frozen at creation,
-    # changed only by an explicit set_bin_field slug, which is the one rename that rewrites prompts
+    # the handle base prompts address it by (@shot-18.png, @mara.png). A shot's is its number
+    # for good; an asset's is its title's slug and moves with a rename (set_bin_field name, or
+    # slug alone), which rewrites the handles and prompt tokens in every bin that references it
     slug: str = ""
     workflow: str = ""
     length_s: float | None = None
@@ -130,6 +137,10 @@ class Bin(Record):
     # takes that landed and nobody has looked at yet: the gallery and the explorer mark them
     # until the user shows one (the hero, the viewer), which clears it through the seen route
     unseen: list[str] = Field(default_factory=list)
+    # the bin's RefMod (a ``refmod`` media id): one per bin, built from every image in the
+    # gallery, rebuilt in place. Never in ``media`` and never ``selected``; other bins bind it
+    # as a reference the way they bind a take (``@mara.refmod``).
+    refmod: str | None = None
 
 
 OriginType = Literal["generation", "upload", "clip", "frame", "gif", "export"]
@@ -214,6 +225,12 @@ class Media(Record):
     # the bin's running take number, stamped as the take lands and never reused: take 9 stays
     # take 9 after the others are deleted. None for media that was not generated into a bin.
     take: int | None = None
+    # refmod: the reference tokens the latent costs at every sampling step (T x H/2 x W/2 of
+    # the stored latent grid), read from the file's header; None on every other type
+    tokens: int | None = None
+    # refmod: the image media it was built from, in order; the bin screen reads it against
+    # the gallery to say the RefMod is stale. None on every other type
+    sources: list[str] | None = None
 
 
 # origins that make a media a numbered take of its bin: a render, or a sequence's export
@@ -246,6 +263,15 @@ SessionMode = Literal["auto", "manual", "image_review", "video_review", "plan"]
 _RENAMED_MODES = {"manual_video": "video_review", "manual_all": "image_review"}
 
 
+class PlannedRender(Record):
+    """A render the agent means to send but has not queued (it sends them one at a time, to see
+    each before the next). Estimated like a queued one from the bin as it stands and these
+    settings, so the bar's time-to-done covers the whole run, not just what ComfyUI holds."""
+
+    bin: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class AgentSession(Record):
     """One span of agent activity on a project. The brief is the project's, not the session's."""
 
@@ -266,6 +292,14 @@ class AgentSession(Record):
     # set when the session starts; a session from before notes were tracked owes only its
     # recent ones (``commands.open_notes``), not every note it ever got
     notes_tracked: bool = False
+    # the newest report the user has had on screen (``ack_report``): it waits on them no longer
+    report_seen: str | None = None
+    # the renders the agent intends to send next, in order (``set_render_plan``); each one goes
+    # as a render for its bin is queued, and the whole list with a report or the session's end
+    plan: list[PlannedRender] = Field(default_factory=list)
+    # when the drafts switch last went on mid-session: a render the user asked for before then
+    # was asked for under the old setting, and goes as a draft now (``commands.check_inbox_gate``)
+    drafts_since: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -532,7 +566,9 @@ class Change(Record):
     batch: str | None = None
 
 
-MessageKind = Literal["user", "agent", "system", "change", "decision", "blocker"]
+# report: the agent stopped with its goal reached -- what it achieved (``text``) and why it
+# stopped (``note``); it waits on the user like a blocker until they have seen it
+MessageKind = Literal["user", "agent", "system", "change", "decision", "blocker", "report"]
 
 
 class MessageContext(Record):
@@ -548,6 +584,9 @@ class MessageContext(Record):
     sequence: str | None = None
     sequence_name: str = ""
     position: int | None = None  # the open item's 1-based place in the sequence
+    # set by the server when the note was written: the take on screen is not the bin's newest ("that"
+    # may mean the newer one, whose card may be open)
+    hint: str = ""
 
 
 class Message(Record):

@@ -270,3 +270,51 @@ def test_a_video_with_no_cheap_tier_is_full_quality_and_a_drafts_session_asks(tm
     assert exc.value.code == "full_quality_ask"
     # the user's word lets it through, as for any full-quality render
     assert execute(store, p, Generate(bin=api, requested=True), _agent(store, p), env=env).generation is not None
+
+
+# -- the setting in force when it goes, not when it was asked for --------------------------
+
+
+def test_drafts_switched_on_after_the_ask_make_the_asked_render_a_draft(tmp_path):
+    from thm_core.commands import PostMessage, SetSessionMode
+
+    w = seeded(tmp_path)
+    store, p, env = w.store, w.project, w.env
+    sess = live_session(p)
+    sess.mode = "auto"
+    store.save(p)
+    user = CommandContext(actor="user", now="2026-11-17T10:00:00Z")
+    execute(store, p, PostMessage(text="render both videos at full size"), user, env=env)
+    # the first goes at full size, as asked
+    first = execute(store, p, Generate(bin=w.video_d, requested=True), _agent(store, p), env=env)
+    assert first.generation.params.get("quarter") is None
+    # the user turns drafts on while it renders; the second goes as a draft, said in the warnings
+    execute(store, p, SetSessionMode(drafts=True), CommandContext(actor="user", now="2026-11-17T10:05:00Z"), env=env)
+    second = execute(store, p, Generate(bin=w.video_d, requested=True), _agent(store, p), env=env)
+    assert second.generation.params.get("quarter") is True and second.generation.params.get("draft") is True
+    assert any(x["kind"] == "drafts_on" for x in second.warnings)
+    # a new ask after the switch is the user's call at full size again
+    execute(store, p, PostMessage(text="no, this one at full size"), CommandContext(actor="user", now="2026-11-17T10:06:00Z"), env=env)
+    third = execute(store, p, Generate(bin=w.video_d, requested=True), _agent(store, p), env=env)
+    assert third.generation.params.get("quarter") is None
+
+
+def test_the_mode_at_landing_decides_whether_the_take_is_a_card(tmp_path):
+    from thm_core.commands import SetSessionMode, settle_render_card
+
+    w = seeded(tmp_path)
+    store, p, env = w.store, w.project, w.env
+    sess = live_session(p)
+    sess.mode = "auto"
+    store.save(p)
+    res = execute(store, p, Generate(bin=w.video, params={"quarter": True}), _agent(store, p), env=env)
+    assert res.change.decision is None  # full auto: no card when it went
+    execute(store, p, SetSessionMode(mode="video_review"), CommandContext(actor="user"), env=env)
+    gen = res.generation.model_copy(update={"status": "done", "outputs": ["m_take"]})
+    msg = settle_render_card(store, p, gen)
+    assert msg is not None and msg.kind == "change"
+    assert store.read_changes(p)[res.change.id].decision.status == "pending"
+    # once is enough; and a still in video cards owes no card
+    assert settle_render_card(store, p, gen) is None
+    still = execute(store, p, Generate(bin=w.image), _agent(store, p), env=env)
+    assert settle_render_card(store, p, still.generation.model_copy(update={"status": "done", "outputs": ["m_x"]})) is None
